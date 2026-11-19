@@ -71,6 +71,17 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     var onClose: (() -> Void)?
 
     override func close() {
+        // **生命周期钉**（2026-11-20 崩溃修复 #2）：isReleasedWhenClosed=true 下，
+        // super.close() 会摘 NSApp.windows 并自释放一次，而下面的 onClose 回调会把
+        // AppDelegate 的最后一个强引用也放掉 —— 引用计数在 override 没跑完时就归零，
+        // onClose 之后每一行都在访问已释放的窗口（use-after-free）。被提前释放的
+        // 窗口/视图还被 AppKit 内部自动释放数组持有引用，下一次 pool 排空时逐个
+        // release 就踩悬垂指针 —— 2026-11-16/19/20 崩溃里主线程 pool-drain 变体的
+        // 根因（与「编码挪后台」是并存的两处，272bec3 修了后者，本钉修前者）。
+        // 这是 MRC 时代 isReleasedWhenClosed 的标准保险：入口 +1 钉住、方法最后一行
+        // 放掉，整个 override 必然跑在活窗口上，释放恰好推迟到一切收尾完成之后。
+        let selfPin = Unmanaged.passUnretained(self).retain()
+
         // 关窗时还在跑的识别不许把结果弹回来
         invalidateOCRTasks()
 
@@ -99,6 +110,10 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 放在 close() 而不是 windowWillClose，是为了同时覆盖"先置空 delegate
         // 再 close"这类收不到任何 delegate 回调的关窗路径。
         NSApp.setActivationPolicy(.accessory)
+
+        // 生命周期钉的释放点：必须是本方法的最后一行 —— 之前任何一行窗口都可能
+        // 已被 super.close() 的自释放 + onClose 的置空打到底，钉在这里才兜得住。
+        selfPin.release()
     }
 
     // MARK: - 放弃 / 关闭确认
