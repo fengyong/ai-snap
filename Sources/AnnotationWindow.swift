@@ -1212,11 +1212,20 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
             // 快照「这一版」的指纹：后台完成时按它标记，而不是按当时的画布 ——
             // 用户在编码期间又画了一笔的话，那一笔不冒充已保存（见 markContentExported(matching:)）。
             let fingerprint = self.annotationView.contentFingerprint
+            // 编码输入在主线程固化成 CGImage：**后台线程绝不触碰 NSImage**（线程契约
+            // 见 ImageEncode 文件头 —— P2-8 挪后台时连 NSImage 一起扔过去，与主线程
+            // 并发触碰同一对象，引发过度释放崩溃）。取 rep 逻辑与 ImageEncode.png 的
+            // NSImage 入口一致，两条路的编码输入同源。
+            let cgImage = image.representations
+                .compactMap({ $0 as? NSBitmapImageRep }).first?.cgImage
 
             DispatchQueue.global(qos: .userInitiated).async {
+                // `image` 仅作生命周期锚：rep.cgImage() 可能直接引用 rep 的位图缓冲，
+                // NSImage（连同 rep）必须活到编码完成 —— 显式捕获，后台不触碰它。
+                _ = image
                 // 编码失败与写盘失败是两件事，提示也要分开。
                 // 这条以前是静默 return：用户点了「保存」什么都没发生，也不知道没存上。
-                guard let data = ImageEncode.data(from: image, url: url) else {
+                guard let cgImage, let data = ImageEncode.data(from: cgImage, url: url) else {
                     DispatchQueue.main.async { self.presentEncodeFailure(url: url) }
                     return
                 }
@@ -1287,10 +1296,34 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     /// 任何人（包括我们自己）再写过剪贴板，可以安全重写补上文件 URL；若不是，
     /// 用户已经复制了别的内容 —— 绝不覆盖，本轮就没有文件目标（与旧版
     /// 「临时 PNG 写失败则只有图片内容」的降级等价）。
+    ///
+    /// 降级路径（任一步不成就只保留图片内容，不打扰用户）：取不到位图 rep、
+    /// 编码失败、写盘失败。
+    ///
+    /// **线程契约**（2026-11-20 崩溃修复）：P2-8 曾把 `image`（NSImage）整个扔进
+    /// 后台队列编码 —— NSImage 内部是可变状态（representations 数组、rep 缓存），
+    /// 而且同一份 image 已被第一段 `writeObjects` 注册成剪贴板懒数据提供者，
+    /// 接收方粘贴时主线程会回调进同一对象；两个线程并发触碰，引用计数/内部缓存
+    /// 被写坏，SIGSEGV（2026-11-16/11-19 五份崩溃报告全部落在本闭包）。
+    /// 现在主线程把编码输入固化成不可变的 CGImage、文件名也在主线程生成
+    /// （共享 DateFormatter 非线程安全），后台全程只碰 CGImage / Data / URL；
+    /// NSImage 留给回主线程的第二段写剪贴板用 —— 闭包链持有它，活到编码完成。
     private func enqueueTemporaryPNG(_ image: NSImage, changeCountAtCopy: Int) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let url = self?.writeTemporaryPNG(image) else { return }
-            DispatchQueue.main.async {
+        // 取 rep 的逻辑与 `ImageEncode.png(from: NSImage)` 的主路径一致，保证
+        // 后台编码与主线程路径是同一份位图输入（两条入口字节逐位一致由
+        // export_encode_probe §5 守住）。
+        let cgImage = image.representations
+            .compactMap({ $0 as? NSBitmapImageRep }).first?.cgImage
+        guard let cgImage else { return }
+        let url = Self.temporaryPNGURL()
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = ImageEncode.png(from: cgImage) else { return }
+            do {
+                try data.write(to: url)
+            } catch {
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
                 // 窗口可能在这期间被关掉（`self` 是弱引用捕获）。关掉了就不该再往
                 // 剪贴板补写文件 URL —— 那是给一个已经不存在的窗口擦屁股。
                 // 写成 `self != nil` 而不是 `guard let self`：绑定的 `self` 后面
@@ -1378,33 +1411,17 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
 
     // MARK: - 导出辅助
 
-    /// 写入剪贴板用的临时 PNG，返回其 URL。
+    /// 临时 PNG 的目标 URL。**只在主线程调**：文件名来自共享的 `timestampFormatter`
+    /// （DateFormatter 非线程安全 —— P2-8 曾让它跟着编码一起下后台）。目录顺手在
+    /// 这里建（纳秒级），后台只管编码 + 写盘。
     ///
-    /// 失败时返回 nil —— 此时调用方仍会写入图片内容，复制功能不受影响。
     /// 文件名带毫秒时间戳，避免连续复制时互相覆盖（文件引用会失效）。
-    ///
-    /// 2026-11-11（O8）：编码改调 `ImageEncode.png(from:)`。原先这里有个
-    /// `pngData(from:)` 转发层（只做一次转调），已删掉 —— 同一语义的编码只留
-    /// `ImageEncode` 一份。原先记在这儿的理由（**不走 `tiffRepresentation` 中转**：
-    /// 那条路会先把整幅图编码成 TIFF、再解码回 `NSBitmapImageRep`，等于为了拿到
-    /// 一个位图白白搬运一遍全图数据（Retina 全屏 60MB 级），而且这一步跑在主线程
-    /// （⌘S / ⌘C 会卡住））现在写在 `ImageEncode.png` 的文档里 —— 那里才是这份理由
-    /// 真正约束的代码。
-    private func writeTemporaryPNG(_ image: NSImage) -> URL? {
-        guard let data = ImageEncode.png(from: image) else { return nil }
-
+    private static func temporaryPNGURL() -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AISnap", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let name = "AISnap-\(AnnotationWindow.timestampFormatter.string(from: Date())).png"
-        let url = dir.appendingPathComponent(name)
-        do {
-            try data.write(to: url)
-            return url
-        } catch {
-            return nil
-        }
+        let name = "AISnap-\(timestampFormatter.string(from: Date())).png"
+        return dir.appendingPathComponent(name)
     }
 
     /// 清掉历史遗留的临时 PNG。

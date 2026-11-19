@@ -212,6 +212,33 @@ do {
     }
 }
 
+print("\n=== 7. CGImage 入口的格式分发（⌘C/⌘S 后台编码走的路，2026-11-20）===\n")
+do {
+    // 2026-11-20 崩溃修复：⌘C/⌘S 的后台编码改走 CGImage 入口（线程契约见
+    // ImageEncode 文件头）。分发语义必须与 NSImage 入口一致：PNG 无损 → 与
+    // NSImage 入口字节逐位一致（同 §5 口径）；JPEG/HEIC 有损 → 只验魔数
+    // （同 §2/§3 口径，有损格式不做字节比对）。
+    guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        check("能取到 CGImage", false); exit(1)
+    }
+    let nsData = ImageEncode.data(from: image, url: URL(fileURLWithPath: "/tmp/x.png"))
+    let cgData = ImageEncode.data(from: cg, url: URL(fileURLWithPath: "/tmp/x.png"))
+    check("CGImage → PNG 数据非 nil", cgData != nil)
+    check("CGImage → PNG 与 NSImage 入口字节完全一致", nsData != nil && nsData == cgData,
+          "\(nsData?.count ?? -1) vs \(cgData?.count ?? -1) 字节")
+    let jpgData = ImageEncode.data(from: cg, url: URL(fileURLWithPath: "/tmp/x.jpg"))
+    check("CGImage → JPEG 魔数", jpgData != nil && head(jpgData ?? Data(), 2) == [0xFF, 0xD8],
+          "\(head(jpgData ?? Data(), 2))")
+    if let heicData = ImageEncode.data(from: cg, url: URL(fileURLWithPath: "/tmp/x.heic")),
+       heicData.count > 12 {
+        let bytes = head(heicData, 8)
+        let ftyp = String(bytes: bytes[4..<8], encoding: .ascii)
+        check("CGImage → HEIC 容器魔数 ftyp", ftyp == "ftyp", "\(ftyp ?? "?")")
+    } else {
+        print("  ⏭️  本机没有 HEIC 编码器（返回 nil）—— 如实跳过，不算失败")
+    }
+}
+
 print()
 if failures == 0 {
     print("通过 \(count) 项，失败 0 项")
