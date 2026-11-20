@@ -88,6 +88,13 @@ run_probe() {
   fi
 }
 
+# ── NSZombie 探针 ─────────────────────────────────────────────────
+#
+# 生命周期类探针必须在 NSZombieEnabled=YES 下跑：过度释放（崩溃根因，
+# 11-16 起六份崩溃报告）在普通模式下可能只是静默写坏内存、探针照样全绿；
+# 僵尸模式下会打出 "message sent to deallocated instance" —— worker 把它判红。
+ZOMBIE_PROBES=" pin_lifetime_probe window_lifetime_probe "
+
 # ── worker：编译一份探针并跑它 ──────────────────────────────────────
 #
 # 可执行文件**用探针自己的名字** —— macOS 对「没有 bundle 的裸可执行文件」
@@ -113,8 +120,23 @@ worker() {
     echo "compile_failed" > "$dir/status"
     return 0
   fi
-  "$dir/$name" > "$dir/out" 2>&1
-  echo $? > "$dir/status"
+  local rc
+  case "$ZOMBIE_PROBES" in
+    *" $name "*)
+      NSZombieEnabled=YES "$dir/$name" > "$dir/out" 2>&1
+      rc=$?
+      # 僵尸消息 = 过度释放实锤：探针自己可能来不及断言就退出 0，这里兜底判红
+      if grep -q "message sent to deallocated instance" "$dir/out"; then
+        echo "zombie" > "$dir/status"
+        return 0
+      fi
+      ;;
+    *)
+      "$dir/$name" > "$dir/out" 2>&1
+      rc=$?
+      ;;
+  esac
+  echo "$rc" > "$dir/status"
   return 0
 }
 
@@ -195,10 +217,10 @@ run_probe resize_undo_probe      "${ALL_SOURCES[@]}"
 run_probe text_undo_probe        "${ALL_SOURCES[@]}"
 # 导出路径成本拆解（P2-8 量化基准；对比探针，以退出码为准）
 run_probe export_perf_probe      "${ALL_SOURCES[@]}"
-# 贴图窗口生命周期：close 之后窗口是否真被释放（只需这两个文件，不必整模块）
+# 贴图窗口生命周期：真实 run loop + 持有链 + NSZombie 过度释放检测（2026-11-20 重写）
 run_probe pin_lifetime_probe     Sources/Pin/PinWindow.swift Sources/Pin/PinManager.swift \
                                  Sources/Export/ImageEncode.swift
-# 标注窗 / OCR 面板生命周期：与贴图同根的 NSApp.windows 泄漏（2026-11-09 修复）
+# 标注窗 / OCR 面板生命周期：同上（旧「NSApp.windows 泄漏」判据是无 run loop 假象）
 run_probe window_lifetime_probe  "${ALL_SOURCES[@]}"
 # 2026-10-23 批次 2 新增：
 #   ocr_order_probe —— OCR 结果面板：显示顺序 ↔ 区间 ↔ 识别框必须同源
@@ -259,6 +281,11 @@ for i in "${!PROBE_NAMES[@]}"; do
     grep -E "error:" "$dir/compile.log" 2>/dev/null | head -5
     FAIL=$((FAIL + 1)); FAILED_NAMES+=("$name(编译)")
     continue
+  fi
+
+  if [ "$status" = "zombie" ]; then
+    echo "  ☠️  $name 检测到过度释放（NSZombie 僵尸消息）："
+    grep "message sent to deallocated instance" "$dir/out" | head -3 | sed 's/^/     /'
   fi
 
   # 新探针以「通过 N 项，失败 M 项」收尾，早期探针以「全部通过」收尾 —— 两种都接住

@@ -69,11 +69,12 @@ final class OCRResultWindow: NSPanel, NSTextViewDelegate, NSWindowDelegate {
                    defer: false)
 
         title = "识别结果"
-        // **关闭即释放**（与 PinWindow / AnnotationWindow 同根）：false 时
-        // NSApp.windows 在 close 后仍强引用面板，每识别一次留一个。
+        // **必须保持 false**（2026-11-20 崩溃修复，勿改回 true）：
+        // ARC 下 true 会让 close() 多做一次无主 release → 过度释放 →
+        // pool 排空时 SIGSEGV（与 PinWindow / AnnotationWindow 同根，见那里）。
         // 所有者（AnnotationWindow.ocrResultWindow）在 windowWillClose 回调里
-        // 置 nil，无其他强引用，安全。
-        isReleasedWhenClosed = true
+        // 置 nil，无其他强引用，释放不泄漏。
+        isReleasedWhenClosed = false
         isFloatingPanel = true
         level = .floating
         // 面板必须能成为 key，否则文本框选不了字、⌘C 也送不到这儿

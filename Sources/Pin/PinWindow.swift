@@ -30,14 +30,15 @@ final class PinWindow: NSPanel {
         // 拖动由 PinContentView → beginDrag/continueDrag 自己算（见下方「拖动」一节）。
         // **不要**再打开 isMovableByWindowBackground：两套拖动机制同时启用会互相干扰 ——
         // 系统那套会在拖动时把双击吞掉，滚轮缩放的锚点也会偏。
-        // **关闭即释放**（P1-6）：`isReleasedWhenClosed = false` 时，close() 之后
-        // NSApp.windows 仍**强引用**着窗口 —— 管理器 unregister 摘不掉这条链，
-        // 每关一张贴图就永久留下一个窗口对象，连着整幅 NSImage 与 alpha 掩码
-        // （Retina 全屏约 20MB，见 pin_lifetime_probe）。置 true 后 AppKit 在
-        // close() 里把它从窗口列表摘除并释放；顺序上必须先 unregister 再
-        // super.close()（本类 close() override 已经是这个顺序）。
-        // 探针 §2/§4 的 10 次开关循环实测：true 下无崩溃、无累积。
-        isReleasedWhenClosed = true
+        // **必须保持 false**（2026-11-20 崩溃修复，勿改回 true）：
+        // ARC 下 true 会让 close() 多做一次无主 release —— 窗口被过度释放，
+        // 悬垂对象留在 autorelease pool 里，下一圈 run loop 排空时 SIGSEGV
+        //（与 AnnotationWindow 同根，见那里；11-16 起六份崩溃报告）。
+        // 释放由所有者负责：close() override 先 unregister 摘掉管理器数组的
+        // 唯一强引用，窗口在 pool 排空后释放，不泄漏。
+        // 旧「false 时 NSApp.windows 泄漏」（P1-6）是无 run loop 探针的假象：
+        // 生产 run loop 会把已关窗口摘出列表（pin_lifetime_probe 实测）。
+        isReleasedWhenClosed = false
         hasShadow = true
         isOpaque = false
         backgroundColor = .clear

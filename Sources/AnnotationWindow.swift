@@ -71,17 +71,6 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     var onClose: (() -> Void)?
 
     override func close() {
-        // **生命周期钉**（2026-11-20 崩溃修复 #2）：isReleasedWhenClosed=true 下，
-        // super.close() 会摘 NSApp.windows 并自释放一次，而下面的 onClose 回调会把
-        // AppDelegate 的最后一个强引用也放掉 —— 引用计数在 override 没跑完时就归零，
-        // onClose 之后每一行都在访问已释放的窗口（use-after-free）。被提前释放的
-        // 窗口/视图还被 AppKit 内部自动释放数组持有引用，下一次 pool 排空时逐个
-        // release 就踩悬垂指针 —— 2026-11-16/19/20 崩溃里主线程 pool-drain 变体的
-        // 根因（与「编码挪后台」是并存的两处，272bec3 修了后者，本钉修前者）。
-        // 这是 MRC 时代 isReleasedWhenClosed 的标准保险：入口 +1 钉住、方法最后一行
-        // 放掉，整个 override 必然跑在活窗口上，释放恰好推迟到一切收尾完成之后。
-        let selfPin = Unmanaged.passUnretained(self).retain()
-
         // 关窗时还在跑的识别不许把结果弹回来
         invalidateOCRTasks()
 
@@ -90,7 +79,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         ocrResultWindow = nil
 
         // 应用主菜单的菜单项 target 是本窗口（撤销/重做/复制/保存/帮助）。
-        // 本窗口 isReleasedWhenClosed = true，close 之后随时可能释放 ——
+        // 关窗后 AppDelegate 会在 onClose 里放掉最后一个强引用，窗口随之释放 ——
         // 菜单若还挂着，target 就是悬挂指针。清掉之后：
         //  · 应用回到 .accessory（下面那行），菜单栏本来就不显示；
         //  · 下一个标注窗打开时 setupMainMenu 会重建整套菜单。
@@ -110,10 +99,6 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 放在 close() 而不是 windowWillClose，是为了同时覆盖"先置空 delegate
         // 再 close"这类收不到任何 delegate 回调的关窗路径。
         NSApp.setActivationPolicy(.accessory)
-
-        // 生命周期钉的释放点：必须是本方法的最后一行 —— 之前任何一行窗口都可能
-        // 已被 super.close() 的自释放 + onClose 的置空打到底，钉在这里才兜得住。
-        selfPin.release()
     }
 
     // MARK: - 放弃 / 关闭确认
@@ -283,12 +268,17 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         )
 
         self.title = "AISnap - 标注"
-        // **关闭即释放**（与 PinWindow 同根，见那里）：false 时 NSApp.windows
-        // 在 close() 后仍强引用窗口 —— 每截一张图就永久留下一个标注窗对象，
-        // 连着整张画布、底图与全部标注对象（实测见 window_lifetime_probe）。
+        // **必须保持 false**（2026-11-20 崩溃修复，勿改回 true）：
+        // ARC 下 true 会让 close() 多做一次无主 release —— 窗口被过度释放，
+        // 悬垂对象留在 autorelease pool 里，下一圈 run loop 排空时 SIGSEGV
+        //（11-16 起六份崩溃报告的根因；入口 retain/出口 release 的「钉」
+        //  净变化为零，挡不住这次多放，4289095 已证伪）。
+        // 释放由所有者负责：AppDelegate.onClose 置 nil 即释放，不泄漏。
+        // 旧「false 时 NSApp.windows 泄漏」的诊断是无 run loop 探针的假象：
+        // 生产 run loop 会把已关窗口摘出列表（window_lifetime_probe 实测）。
         // 前提：close() 里必须把应用主菜单一并清掉 —— setupMainMenu 的菜单项
         // target 是本窗口，窗口若被释放而菜单还在，点「撤销」就是悬挂 target。
-        self.isReleasedWhenClosed = true
+        self.isReleasedWhenClosed = false
         self.anchoredRect = anchored
         // 【必须】windowShouldClose 只有在 delegate 被设上之后才会被调用。
         // 少了这一行，`windowShouldClose` 只是类上一个没人调用的普通方法 ——
