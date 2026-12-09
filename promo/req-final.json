@@ -8,11 +8,13 @@
       "output_file": "aisnap-promo",
       "reference_images": [
         {
-          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2F43175919-1dfa-49ed-9302-b15d6aa83756.png?x-oss-credential=LTAI5tKjcNxbSxktvpFqdYgH%2F20261111%2Fcn-shanghai%2Foss%2Faliyun_v4_request&x-oss-date=20261111T020620Z&x-oss-expires=3600&x-oss-signature=2499fb05a0c0bc715c1ec0e44fd3b4b75c4c40aee6183b8a40c8450c3e3fd3b5&x-oss-signature-version=OSS4-HMAC-SHA256",
+          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2F43175919-1dfa-49ed-9302-b15d6aa83756.png",
+          "note": "原始预签名 URL 有效期 1 小时（2026-11-11 生成），现已过期，凭证已从本文件移除；复现时需重新上传素材再取新链接。",
           "mime_type": "image/png"
         },
         {
-          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2Fff8e8624-d109-45e8-9f42-36bdeb0aac09.png?x-oss-credential=LTAI5tKjcNxbSxktvpFqdYgH%2F20261111%2Fcn-shanghai%2Foss%2Faliyun_v4_request&x-oss-date=20261111T020507Z&x-oss-expires=3600&x-oss-signature=38aba79820c7c8c921b462afa03459a2d93cfc25f4f540e18682157fe53eb4c9&x-oss-signature-version=OSS4-HMAC-SHA256",
+          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2Fff8e8624-d109-45e8-9f42-36bdeb0aac09.png",
+          "note": "原始预签名 URL 有效期 1 小时（2026-11-11 生成），现已过期，凭证已从本文件移除；复现时需重新上传素材再取新链接。",
           "mime_type": "image/png"
         }
       ]
