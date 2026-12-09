@@ -294,7 +294,7 @@ LaunchServices 一直保留注册，「打开方式」与 Spotlight 里就会冒
 ## 回归测试（离屏探针）
 
 ```bash
-./probes/run_all.sh              # 38 个探针（默认 37 个常驻 + 权限探针按需），800+ 条断言
+./probes/run_all.sh              # 40 个探针（默认 39 个常驻 + 权限探针按需），1200+ 条断言
 ./probes/run_all.sh redaction    # 只跑名字里含 redaction 的
 ```
 
@@ -302,9 +302,23 @@ LaunchServices 一直保留注册，「打开方式」与 Spotlight 里就会冒
 坐标方向与倍率反推、版本号比较、撤销粒度、打码的块平均与插值质量、每帧绘制成本上限。
 详见 `probes/README.md`。
 
+## 文档
+
+产品文档、开发计划、评审归档与调研统一放在 `docs/`，索引见 [`docs/README.md`](docs/README.md)：
+
+| 目录 | 内容 |
+|---|---|
+| `docs/product/` | 产品分析、路线图、产品设计改进方案、功能清单、竞品可行性、宣传图复现 |
+| `docs/plans/` | 下一步开发计划、功能开发计划、历史 spike |
+| `docs/reviews/` | 历次代码评审与回应 |
+| `docs/research/` | 外部调研 |
+
+根目录另有 `DESIGN.md`（核心设计）与 `后端码农的奇妙 AI 历险.md`（开发故事）。
+官网单页在 `website/`。
+
 ## 代码统计
 
 约 14,300 行 Swift / 47 个源文件，**无第三方依赖**（截图用系统 ScreenCaptureKit、
 快捷键用 Carbon、OCR 用 Vision、模糊用 CoreImage）。
-另有 38 个离屏探针（约 7,800 行）与 `scripts/make_icon.swift`（图标由代码生成，
+另有 40 个离屏探针（约 10,000 行）与 `scripts/make_icon.swift`（图标由代码生成，
 不存来路不明的二进制资源）。

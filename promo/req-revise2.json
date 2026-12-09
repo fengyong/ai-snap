@@ -1,0 +1,17 @@
+{
+  "requests": [
+    {
+      "prompt": "以图1这张宣传图为底图，只做一处对象替换，其余画面必须像素级保持原样不变。\n\n要替换的对象：在代码编辑器窗口中部偏下，有一个「品牌蓝发光虚线选中框」，框住着一个蓝色圆角方形的 AISnap 应用图标；框的四个角和四条边中点各有一个白色方形手柄（共 8 个），选中框右上角有一个小的红色圆形删除叉按钮，选中框右侧紧挨着一个白色箭头形状的鼠标指针，选中框左下方有一个半透明的同一个蓝色方形图标残影，残影与选中框之间有几道由实到虚的运动轨迹线。\n\n替换要求：把「被选中并拖动的那个对象」从蓝色方形图标换成橙红色圆形序号徽标 ③——\n- 选中框内部变成一个橙红色 #FF6B4A 实心圆形徽标，白色数字 3，圆形边缘干净锐利，圆形大小与选中框相称；\n- 左下方的残影同样换成这个橙红色圆形的半透明淡色残影（轮廓是圆形，不是方形）；\n- 蓝色发光虚线选中框、8 个白色方形手柄、右上角红色删除叉、白色鼠标指针、运动轨迹线的位置和样式全部保持不变。\n\n另外：把目前单独放在第 10 行 Text(\"AISnap\") 左侧的那个独立的橙红色圆形徽标 ③ 删除，因为它的身份已由选中框里的徽标 ③ 承担。第 5 行 @State private var sequence 左侧的徽标 ①（带一条白色实心箭头指向该行）和第 8 行 Text(sequence) 左侧的徽标 ②（带一条白色实心箭头指向该行）必须原样保留，位置、数字、箭头都不要动。\n\n除上述两处外，整张图完全不变：聚焦压暗效果、右下角终端亮区与红色报错文字、代码内容与窗口位置、左下角蓝色 logo 图标与 AISnap 大标题、英文副标题「macOS 原生截图标注工具」、中文标语「截下来，说明白，放心发出去」、底部三个功能标签「聚焦 / 序号 / 移动拖动」及小字、右上角菜单栏图标与时钟，全部保持原样。整体仍是深蓝黑 #0A0D18 色调，配色只用品牌蓝 #5B8DEF / #3D6FE0 与橙红 #FF6B4A，文字锐利不变形。",
+      "aspect_ratio": "16:9",
+      "area": "4K",
+      "output_format": "png",
+      "output_file": "aisnap-promo",
+      "reference_images": [
+        {
+          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2F7242e9d4-39a0-4c98-8ebd-cfd39a58921a.png?x-oss-credential=LTAI5tKjcNxbSxktvpFqdYgH%2F20261111%2Fcn-shanghai%2Foss%2Faliyun_v4_request&x-oss-date=20261111T020939Z&x-oss-expires=3600&x-oss-signature=6d078d38e79c7be2ab9c723568788121392e3f8665d030af62d97884fb79a7bd&x-oss-signature-version=OSS4-HMAC-SHA256",
+          "mime_type": "image/png"
+        }
+      ]
+    }
+  ]
+}

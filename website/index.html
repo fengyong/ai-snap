@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+(function(){var t=null;try{t=localStorage.getItem('aisnap-theme');}catch(e){}
+if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';
+document.documentElement.dataset.theme=t;
+document.documentElement.classList.add('js');})();
+</script>
+<title>AISnap — 截下来,说明白,放心发出去。macOS 本地截图标注工具</title>
+<meta name="description" content="本地优先的 macOS 截图标注工具:矢量标注画完还能改,离线 OCR,零依赖,不到 1MB。">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A0D18">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F8FB">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AISnap">
+<meta property="og:title" content="AISnap — 截下来,说明白,放心发出去。">
+<meta property="og:description" content="本地优先的 macOS 截图标注工具:矢量标注画完还能改,离线 OCR,零依赖,不到 1MB。">
+<meta property="og:image" content="assets/icon-512.png">
+<meta property="og:locale" content="zh_CN">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon-180.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#download">跳到下载</a>
+
+<!-- S0 导航 -->
+<header class="site-nav" id="siteNav">
+<div class="container nav-inner">
+<a class="brand" href="#top">
+<img src="assets/favicon-32.png" alt="AISnap 图标" width="24" height="24">
+<span class="brand-name">AISnap</span>
+<span class="badge badge--ver">v0.1.0</span>
+</a>
+<nav class="nav-links" aria-label="页面导航">
+<a href="#features">特性</a>
+<a href="#engineering">深挖</a>
+<a href="#story">故事</a>
+<a href="#download">下载</a>
+</nav>
+<div class="nav-actions">
+<button class="icon-btn" id="themeBtn" type="button" aria-label="切换到亮色模式" aria-pressed="true">
+<svg class="i-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+<svg class="i-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+</button>
+<a class="btn btn--secondary btn--md nav-github" href="https://github.com/fengyong/ai-snap" target="_blank" rel="noopener">
+<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+GitHub
+</a>
+<button class="icon-btn nav-burger" id="navBurger" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="navPanel">
+<span></span><span></span><span></span>
+</button>
+</div>
+</div>
+<div class="nav-panel" id="navPanel">
+<a href="#features">特性</a>
+<a href="#engineering">深挖</a>
+<a href="#story">故事</a>
+<a href="#download">下载</a>
+<a href="https://github.com/fengyong/ai-snap" target="_blank" rel="noopener">GitHub</a>
+</div>
+</header>
+
+<main>
+<!-- S1 Hero -->
+<section class="hero" id="top" aria-label="AISnap 介绍">
+<div class="container hero-inner">
+<p class="hero-eyebrow eyebrow reveal" style="--i:0">开源 · macOS 14+ · v0.1.0 · 984 KB</p>
+<h1 class="hero-title reveal" style="--i:1">截下来,<br>说明白,<br>放心发出去<span class="accent-dot">。</span></h1>
+<p class="hero-sub reveal" style="--i:2">AISnap 是一款本地优先的 macOS 截图标注工具,在菜单栏随叫随到。画上去的每个箭头、每处马赛克都是矢量对象——画完还能改,改完再发出去。</p>
+<div class="hero-cta reveal" style="--i:3">
+<span class="btn-wrap">
+<a class="btn btn--primary btn--lg" href="https://github.com/fengyong/ai-snap/releases/latest/download/AISnap.dmg">下载 AISnap<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+<span class="btn-tag">.dmg · 984 KB</span>
+</span>
+<a class="btn btn--secondary btn--lg" href="https://github.com/fengyong/ai-snap" target="_blank" rel="noopener">在 GitHub 查看源码</a>
+</div>
+<ul class="hero-chips reveal" style="--i:4" aria-label="产品特性摘要">
+<li class="chip">零第三方依赖</li>
+<li class="chip">无遥测无云端</li>
+<li class="chip">离线可用</li>
+</ul>
+<figure class="hero-shot reveal" style="--i:5">
+<div class="shot-frame">
+<div class="titlebar" aria-hidden="true">
+<span class="dot dot--close"></span><span class="dot dot--min"></span><span class="dot dot--zoom"></span>
+<span class="titlebar-label">AISnap v0.1.0</span>
+</div>
+<img src="assets/hero-dual-layer-1280.webp" srcset="assets/hero-dual-layer-640.webp 640w, assets/hero-dual-layer-1280.webp 1280w" sizes="(max-width: 1088px) 100vw, 1040px" width="1280" height="673" alt="AISnap 截图标注界面:湖景截图上叠加箭头与文字标注,底部为工具栏" loading="eager" fetchpriority="high" decoding="async">
+</div>
+<figcaption class="caption">AISnap 开发版真实界面截图——标注对象与工具栏均为实机功能。</figcaption>
+</figure>
+</div>
+</section>
+
+<!-- S2 特性网格 -->
+<section class="features" id="features" aria-labelledby="features-title">
+<div class="container">
+<header class="section-head center reveal">
+<p class="eyebrow">特性 / FEATURES</p>
+<h2 id="features-title">该有的都有,而且画完还能改</h2>
+<p class="section-sub">常用能力一个不缺,标注始终是可编辑的矢量对象,不是一锤子买卖。</p>
+</header>
+<div class="feature-grid">
+<article class="feature-card reveal" style="--i:0">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>
+<h3>区域截图</h3>
+<p>任何界面,<kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>A</kbd> 直接框选;松手即进标注编辑器。</p>
+</article>
+<article class="feature-card reveal" style="--i:1">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+<h3>窗口截图</h3>
+<p><kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>W</kbd> 捕获窗口;重叠窗口用滚轮换选,不用来回拖移。</p>
+</article>
+<article class="feature-card reveal" style="--i:2">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19 7-7 3 3-7 7-3-3z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="m2 2 7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
+<h3>12 个标注工具</h3>
+<p>8 种箭头、矩形、椭圆、序号、文字、聚光灯、马赛克、放大镜、贴纸,讲问题够用了。</p>
+</article>
+<article class="feature-card feature-card--spot reveal" style="--i:3">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="19" cy="5" r="2" fill="var(--accent-graphic)" stroke="none"/><circle cx="5" cy="19" r="2"/><path d="M5 17A12 12 0 0 1 17 5"/></svg>
+<h3>画完还能改</h3>
+<p>所有标注都是矢量对象:选中、移动、旋转、缩放、撤销。画错不用重来。</p>
+</article>
+<article class="feature-card reveal" style="--i:4">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/></svg>
+<h3>智能吸附与箭头附着</h3>
+<p>端点、圆心、角点 12px 磁吸;箭头附着在对象上,对象一动,箭头跟着走。</p>
+</article>
+<article class="feature-card reveal" style="--i:5">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>
+<h3>离线 OCR</h3>
+<p>调用 macOS 系统 Vision 框架,免费、无账号、断网可用,文字不出本机。</p>
+</article>
+<article class="feature-card reveal" style="--i:6">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"/></svg>
+<h3>取色器</h3>
+<p>11×11 像素放大镜取色,写 UI 走查、复现 bug 报颜色不发懵。</p>
+</article>
+<article class="feature-card reveal" style="--i:7">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+<h3>贴图 Pin</h3>
+<p>截图钉在桌面上对照参考;支持点击穿透与透明度调节。</p>
+</article>
+<article class="feature-card reveal" style="--i:8">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+<h3>历史与导出</h3>
+<p>最近 30 张随取随用;导出 PNG / JPEG / HEIC,可加水印。</p>
+</article>
+</div>
+</div>
+</section>
+
+<!-- S3 深挖卖点区 -->
+<section class="engineering" id="engineering" aria-labelledby="eng-title">
+<div class="container">
+<header class="section-head reveal">
+<p class="eyebrow">深入一点 / UNDER THE HOOD</p>
+<h2 id="eng-title">三个不太一样的地方</h2>
+</header>
+<div class="eng-blocks">
+
+<div class="eng-block reveal">
+<div class="eng-text">
+<p class="block-eyebrow"><span class="bar" aria-hidden="true"></span><span class="eyebrow">01 / DUAL-LAYER</span><span class="badge">O(1) 命中检测</span></p>
+<h3>双图层命中检测,二十多年前画下的草图</h3>
+<p class="eng-body">屏幕内容与标注对象分属两个图层,点击命中在独立图层上以像素级精度完成——复杂度 O(1),标注对象堆到上万个,拾取依然不卡。</p>
+<ul class="checklist">
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>像素级精确命中,不靠包围盒猜</li>
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>万级对象规模下速度恒定</li>
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>源自作者二十多年前 Turbo C 时代的构想</li>
+</ul>
+<p class="eng-note">这一方案在仓库 docs 里有完整推演,欢迎来翻。</p>
+</div>
+<div class="eng-media">
+<div class="showcase">
+<img src="assets/three-layers-960.webp" width="960" height="774" alt="三层架构等距插画:屏幕层、标注层与命中检测层" loading="lazy" decoding="async">
+</div>
+</div>
+</div>
+
+<div class="eng-block eng-block--flip reveal">
+<div class="eng-text">
+<p class="block-eyebrow"><span class="bar" aria-hidden="true"></span><span class="eyebrow">02 / VECTOR OBJECTS</span></p>
+<h3>矢量标注,画完还能改</h3>
+<p class="eng-body">箭头画歪了?直接选中拖正,还能旋转、缩放、<kbd>⌘Z</kbd> 撤销——每一步都活在对象层,直到导出那一刻才落成像素。</p>
+<ul class="checklist">
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>任意对象可重新选中编辑</li>
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>全量撤销重做</li>
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>导出前所见即所得</li>
+</ul>
+<p class="eng-note">多数截图工具的标注画下即定型,改一笔只能整图重来。</p>
+</div>
+<div class="eng-media">
+<figure class="diag-card">
+<svg viewBox="0 0 640 420" role="img" aria-label="矢量标注选中态示意:界面线稿上的矩形标注被虚线选框包围,带 8 个控制柄与旋转柄,右侧浮动面板列出移动、旋转、缩放、撤销 ⌘Z">
+<g class="dg-wire">
+<rect x="40" y="28" width="480" height="364" rx="10"/>
+<line x1="40" y1="68" x2="520" y2="68"/>
+<rect x="64" y="92" width="120" height="276" rx="6"/>
+<rect x="208" y="92" width="288" height="104" rx="6"/>
+<rect x="208" y="220" width="180" height="148" rx="6"/>
+</g>
+<g class="dg-wire-dot">
+<circle cx="58" cy="48" r="4"/><circle cx="74" cy="48" r="4"/>
+</g>
+<g class="dg-note-arrow">
+<path d="M470 118 386 186"/>
+<path d="M386 186l14-3M386 186l6-13"/>
+</g>
+<rect class="dg-note" x="222" y="234" width="152" height="86"/>
+<rect class="dg-marquee" x="212" y="224" width="172" height="106"/>
+<g class="dg-handle">
+<circle cx="212" cy="224" r="4"/><circle cx="298" cy="224" r="4"/><circle cx="384" cy="224" r="4"/>
+<circle cx="212" cy="277" r="4"/><circle cx="384" cy="277" r="4"/>
+<circle cx="212" cy="330" r="4"/><circle cx="298" cy="330" r="4"/><circle cx="384" cy="330" r="4"/>
+</g>
+<g class="dg-handle-line">
+<line x1="298" y1="224" x2="298" y2="205"/>
+<circle cx="298" cy="199" r="5" class="dg-handle-fill"/>
+</g>
+<g class="dg-panel">
+<rect x="472" y="220" width="140" height="124" rx="10"/>
+</g>
+<g class="dg-bullet">
+<circle cx="490" cy="246" r="2.5"/><circle cx="490" cy="272" r="2.5"/><circle cx="490" cy="298" r="2.5"/><circle cx="490" cy="324" r="2.5"/>
+</g>
+<text class="dg-t" x="502" y="251">移动</text>
+<text class="dg-t" x="502" y="277">旋转</text>
+<text class="dg-t" x="502" y="303">缩放</text>
+<text class="dg-t" x="502" y="329">撤销 <tspan class="dg-t-mono">⌘Z</tspan></text>
+</svg>
+</figure>
+</div>
+</div>
+
+<div class="eng-block reveal">
+<div class="eng-text">
+<p class="block-eyebrow"><span class="bar" aria-hidden="true"></span><span class="eyebrow">03 / SNAPPING &amp; SAMPLING</span></p>
+<h3>该吸的吸住,该糊的糊对</h3>
+<p class="eng-body">端点、圆心、角点在 12px 内自动磁吸,标注一次到位;箭头可以"长"在对象上,父对象移动时箭头跟随。马赛克直接读取原始像素取样——糊掉的永远是原图内容,不会把你已经画上去的标注拍进去。</p>
+<ul class="checklist">
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>12px 磁吸端点 / 圆心 / 角点</li>
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>箭头附着父对象,联动不脱靶</li>
+<li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>马赛克原图取样,标注互不污染</li>
+</ul>
+</div>
+<div class="eng-media">
+<figure class="diag-card">
+<svg viewBox="0 0 640 420" role="img" aria-label="磁吸与取样示意:箭头端点被矩形角点的 12px 磁吸圈吸附;下方马赛克区域始终取样原图内容,蓝色标注保持清晰">
+<rect class="dg-wire" x="96" y="48" width="256" height="152" rx="8"/>
+<circle class="dg-wire-dot" cx="352" cy="48" r="4"/>
+<circle class="dg-ring b3-ring" cx="352" cy="48" r="12"/>
+<text class="dg-t-sm" x="370" y="42">12px</text>
+<g class="dg-note-arrow b3-arrow">
+<path d="M496 168 352 48"/>
+<path d="M352 48l6 13M352 48l14 4"/>
+</g>
+<text class="dg-t-sm" x="96" y="230">端点 12px 磁吸</text>
+<rect class="dg-wire" x="96" y="258" width="448" height="128" rx="10"/>
+<circle class="dg-photo" cx="176" cy="322" r="30"/>
+<rect class="dg-photo" x="232" y="292" width="180" height="60" rx="8"/>
+<g class="dg-mosaic">
+<rect x="300" y="292" width="24" height="24"/><rect x="324" y="292" width="24" height="24"/><rect x="348" y="292" width="24" height="24"/><rect x="372" y="292" width="24" height="24"/>
+<rect x="300" y="316" width="24" height="24"/><rect x="324" y="316" width="24" height="24"/><rect x="348" y="316" width="24" height="24"/><rect x="372" y="316" width="24" height="24"/>
+</g>
+<g class="dg-note-arrow">
+<path d="M132 372 420 300"/>
+<path d="M420 300l-14 3M420 300l-6 13"/>
+</g>
+<text class="dg-t-sm" x="96" y="408">马赛克取样原始像素,已画标注不被拍进去</text>
+</svg>
+</figure>
+</div>
+</div>
+</div>
+
+<aside class="eng-banner reveal">
+<p class="eng-banner-text">整个应用不到 1 MB。零第三方依赖,无遥测、无云上传,断网也能用全套功能。</p>
+<ul class="eng-banner-chips" aria-label="体积与依赖数字">
+<li class="chip">&lt; 1 MB</li>
+<li class="chip">0 依赖</li>
+<li class="chip">0 遥测</li>
+</ul>
+</aside>
+</div>
+</section>
+
+<!-- S4 数字故事带 -->
+<section class="numbers" id="numbers" aria-labelledby="numbers-title">
+<div class="container">
+<header class="section-head center numbers-head reveal">
+<p class="eyebrow" id="numbers-title">BY THE NUMBERS · 首版 v0.1.0 开发口径</p>
+<p class="numbers-lead">没有团队,没有排期,只有碎片时间,和一个二十多年前的构想。</p>
+</header>
+<dl class="numbers-grid">
+<div class="num-unit reveal" style="--i:0">
+<dd class="num" data-count="10">10</dd>
+<span class="num-bar" aria-hidden="true"></span>
+<dt class="num-label">天,从零到可分发</dt>
+</div>
+<div class="num-unit reveal" style="--i:1">
+<dd class="num" data-count="6">6</dd>
+<span class="num-bar" aria-hidden="true"></span>
+<dt class="num-label">小时,与 AI 的语音对话</dt>
+</div>
+<div class="num-unit reveal" style="--i:2">
+<dd class="num" data-count="123">123</dd>
+<span class="num-bar" aria-hidden="true"></span>
+<dt class="num-label">次 git 提交</dt>
+</div>
+<div class="num-unit reveal" style="--i:3">
+<dd class="num" data-count="3164">3,164</dd>
+<span class="num-bar" aria-hidden="true"></span>
+<dt class="num-label">行 Swift 代码</dt>
+</div>
+<div class="num-unit reveal" style="--i:4">
+<dd class="num" data-count="0">0</dd>
+<span class="num-bar" aria-hidden="true"></span>
+<dt class="num-label">个第三方依赖</dt>
+</div>
+<div class="num-unit reveal" style="--i:5">
+<dd class="num" data-count="984">984</dd>
+<span class="num-bar num-bar--accent" aria-hidden="true"></span>
+<dt class="num-label">KB,DMG 安装包体积</dt>
+</div>
+</dl>
+</div>
+</section>
+
+<!-- S5 作者故事区 -->
+<section class="story" id="story" aria-labelledby="story-title">
+<div class="container">
+<div class="story-grid">
+<div class="story-text reveal">
+<p class="eyebrow">作者故事 / THE STORY</p>
+<h2 id="story-title">一行 Swift 都没写过的作者</h2>
+<p>作者是写了十几年的后端工程师,Swift 一行没写过。"双图层命中检测"的构想,最早画在二十多年前 Turbo C 时代的草稿纸上——那时他连"截图标注工具"这个名字都还没想好。</p>
+<p>2026 年 3 月 26 日到 4 月 4 日,他用 Qoder AI 做结对:语音输入讲清思路,AI 负责落成 Swift,他负责评审、决策、拍板。10 天、碎片时间、累计 6 小时语音交互之后,一个可分发的原生 Mac 应用出现在菜单栏里。期间 Kimi 的 Code Review 还提来一个 PR,修掉了 4 个真实缺陷——AI 审 AI 的代码,这件事本身也进了提交历史。</p>
+<p>所以叫 AISnap。名字里的 AI 记录的是它的出生方式:一个不会 Swift 的人,把二十多年前的构想讲给 AI 听,一点点把它带了出来。产品本身没有、也不需要任何 AI 功能——它就是个老老实实的本地截图标注工具。</p>
+<blockquote class="pull-quote">「名字里的 AI,是它的出生方式,不是功能列表。」</blockquote>
+</div>
+<div class="story-media">
+<figure class="reveal">
+<div class="shot-frame discussion-frame">
+<div class="titlebar" aria-hidden="true">
+<span class="dot dot--close"></span><span class="dot dot--min"></span><span class="dot dot--zoom"></span>
+<span class="titlebar-label">docs / discussion</span>
+</div>
+<img src="assets/discussion-800.webp" width="800" height="704" alt="作者与 AI 讨论双图层命中检测方案的对话记录" loading="lazy" decoding="async">
+</div>
+<figcaption class="caption">与 AI 推演双图层命中检测方案的真实记录。</figcaption>
+</figure>
+<figure class="reveal">
+<div class="illu-box">
+<img src="assets/late-night-900.webp" width="900" height="503" alt="深夜工作台插画:桌前电脑屏幕发光" loading="lazy" decoding="async">
+</div>
+<figcaption class="caption">碎片时间的深夜工作台(插画)。</figcaption>
+</figure>
+</div>
+</div>
+</div>
+</section>
+
+<!-- S6 下载区 -->
+<section class="download" id="download" aria-labelledby="download-title">
+<div class="container container--880">
+<header class="section-head center reveal">
+<p class="eyebrow">下载 / DOWNLOAD</p>
+<h2 id="download-title">带走它</h2>
+</header>
+<div class="download-grid">
+<div class="dl-main reveal">
+<img class="dl-logo" src="assets/icon-512.png" alt="AISnap 应用图标" width="64" height="64">
+<p class="dl-meta">AISnap v0.1.0 · 984 KB · macOS 14+</p>
+<div class="dl-actions">
+<a class="btn btn--primary btn--lg btn--block" href="https://github.com/fengyong/ai-snap/releases/latest/download/AISnap.dmg">下载 AISnap.dmg</a>
+<a class="btn btn--secondary btn--lg btn--block" href="https://github.com/fengyong/ai-snap/releases" target="_blank" rel="noopener">查看 Release Notes</a>
+</div>
+<p class="caption">来自 GitHub Releases;后续更新以仓库 Releases 为准。</p>
+</div>
+<div class="dl-side">
+<article class="dl-card dl-card--warning reveal" style="--i:1">
+<div class="dl-card-head">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+<h3>首次打开,需要两步</h3>
+</div>
+<p>AISnap 目前使用 ad-hoc 签名(个人开发,未购买 Apple 开发者证书),首次打开 macOS 会提示"无法验证开发者"——这是预期行为。</p>
+<ol class="steps">
+<li>在"应用程序"里右键点 AISnap,选「打开」</li>
+<li>若仍被拦,到「系统设置 → 隐私与安全性」,点「仍要打开」。之后可正常启动。</li>
+</ol>
+</article>
+<article class="dl-card reveal" style="--i:2">
+<div class="dl-card-head">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10Z"/></svg>
+<h3>需要屏幕录制权限</h3>
+</div>
+<p>截图功能需要 macOS 的屏幕录制权限。首次使用时系统会自动引导你到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 AISnap。画面只在本机完成截图与标注,不会离开你的 Mac。</p>
+</article>
+</div>
+</div>
+</div>
+</section>
+
+<!-- S7 FAQ -->
+<section class="faq" id="faq" aria-labelledby="faq-title">
+<div class="container container--720">
+<header class="section-head center reveal">
+<p class="eyebrow">常见问题 / FAQ</p>
+<h2 id="faq-title">你可能想问</h2>
+</header>
+<div class="faq-list">
+<details class="faq-item">
+<summary><h4 class="faq-q">AISnap 里有 AI 功能吗?</h4><svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+<div class="faq-a"><div class="faq-a-inner"><p>没有。名字里的 "AI" 记录的是开发方式——作者通过语音与 AI 结对,把二十多年前的构想落成了 Swift 代码。产品本身是纯本地工具,OCR 用的是 macOS 系统自带的 Vision 框架,同样不联网。</p></div></div>
+</details>
+<details class="faq-item">
+<summary><h4 class="faq-q">为什么打开时提示"无法验证开发者"?</h4><svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+<div class="faq-a"><div class="faq-a-inner"><p>应用使用 ad-hoc 签名而非付费开发者证书,macOS 对所有这类应用都会提示一次。右键 → 打开,或在「系统设置 → 隐私与安全性」里点「仍要打开」即可。你也可以对照 GitHub Releases 页面的校验信息确认来源。</p></div></div>
+</details>
+<details class="faq-item">
+<summary><h4 class="faq-q">我的截图会被上传吗?</h4><svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+<div class="faq-a"><div class="faq-a-inner"><p>不会。截图、标注、OCR 全部在本机完成,应用没有网络上传代码,也没有遥测。整个应用不到 1 MB、零第三方依赖,行为一目了然——源码开放,欢迎审计。</p></div></div>
+</details>
+</div>
+</div>
+</section>
+</main>
+
+<!-- S8 Footer -->
+<footer class="footer">
+<div class="container">
+<div class="footer-grid">
+<div class="footer-brand">
+<img src="assets/favicon-32.png" alt="" width="20" height="20">
+<p>AISnap — 截下来,说明白,放心发出去。</p>
+</div>
+<nav class="footer-links" aria-label="页脚链接">
+<a href="https://github.com/fengyong/ai-snap" target="_blank" rel="noopener">GitHub</a>
+<a href="https://github.com/fengyong/ai-snap/releases" target="_blank" rel="noopener">Releases</a>
+<a href="https://github.com/fengyong/ai-snap/issues" target="_blank" rel="noopener">Issues</a>
+</nav>
+<p class="footer-copy">© 2026 AISnap · 10 天、6 小时 AI 对话、123 次提交做成</p>
+</div>
+<p class="footer-legal">AISnap 是开源软件,与 Apple Inc. 无关联;macOS 是 Apple Inc. 的商标。</p>
+</div>
+</footer>
+
+<script src="theme.js" defer></script>
+</body>
+</html>

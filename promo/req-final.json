@@ -1,0 +1,21 @@
+{
+  "requests": [
+    {
+      "prompt": "以图1这张 macOS 屏幕截图作为底图，制作一张 16:9 横版的产品宣传图。整体仍是一整块满屏的 macOS 截图，画面上叠加了三层「截图标注」效果和一层品牌排版。图1负责底图与所有界面内容，图2负责品牌图标。\n\n【第一层：聚焦（聚光）】\n整张截图铺上一层半透明深黑色遮罩，遮到六成不透明：右下角终端窗口里那行红色报错 error: cannot find 'sequence' in scope 所在的区域被「挖」出来，保持 100% 原亮度，代码编辑器窗口和桌面其余部分被明显压暗（代码轮廓仍然隐约可辨，不是全黑）。挖洞是一个圆角矩形，横向覆盖终端窗口宽度、纵向只框住红色报错那一行，上下各留少量余量，边缘有柔和的羽化过渡——是挖出来的亮区，不是画上去的白框。\n\n【第二层：序号】\n在代码编辑器窗口里三处关键代码旁各放一个橙红色 #FF6B4A 实心圆形序号徽标，白色数字，边缘干净锐利：\n- 徽标 ① 在第 5 行 @State private var sequence 那一行的左侧，数字 1；\n- 徽标 ② 在第 8 行 Text(sequence) 那一行的左侧，数字 2；\n- 徽标 ③ 在第 10 行 Text(\"AISnap\") 那一行的左侧，数字 3。\n徽标 ① 和 ② 各有一条干净的白色实心箭头，从圆边出发斜向指向对应的代码行，线条利落，箭头头部是实心三角形。徽标 ③ 正在被拖动，所以它没有箭头。\n\n【第三层：移动拖动】\n徽标 ③ 呈现「正在被拖动」的瞬间：\n- 徽标外侧套一个品牌蓝 #3D6FE0 的发光虚线选中框，四角和四边中点各有一个小的白色方形手柄，一共 8 个，选中框右上角有一个小的红色圆形删除叉按钮；\n- 徽标 ③ 的左下方保留一个半透明的浅色残影轮廓（它原来的位置），两者之间有几道由实到虚的运动轨迹线；\n- 徽标 ③ 右侧紧挨着一个白色箭头形状的鼠标指针。\n层次分明：选中框和手柄是蓝色，删除按钮是红色，徽标是橙红色，不要混成一团。\n\n【品牌排版层】\n左下角是暗色留白区，在那里排版品牌信息，不遮挡任何窗口：\n- 一行：图2 那个蓝色圆角方形取景框图标作为 logo，约 90 像素见方，紧挨着它是大号白色粗体英文 AISnap；\n- 下一行：小号等宽字体中文「macOS 原生截图标注工具」，淡蓝灰色 #8FA6C8；\n- 再下一行：稍大一号的中文标语「截下来，说明白，放心发出去」，白色；\n- 最下一行：横排三个功能标签，每组上粗下细两层——上层白色粗体中文大词「聚焦」「序号」「移动拖动」，下层淡灰小字「其余自动压暗」「步骤自动编号」「画完还能改」，三组之间用细的半透明白色竖线分隔，整体左对齐，间距均匀。\n\n【菜单栏细节】\n右上角菜单栏里那个小图标，改用图2 的同一个图标绘制，保持菜单栏图标真实尺寸（约 24 像素见方），它左侧加一行很小的等宽字体提示「⌃⌘A」，淡灰色。\n\n【整体】\n保持图1的构图、窗口位置、代码内容和终端文字完全不变，只做上述叠加。色调统一在深蓝黑 #0A0D18 体系里，点缀色只有品牌蓝 #5B8DEF / #3D6FE0 与橙红 #FF6B4A。质感干净、锐利、克制，像 Linear 或 Raycast 的产品宣传图，文字边缘清晰，不要透视变形，不要多余的人物或水印。",
+      "aspect_ratio": "16:9",
+      "area": "4K",
+      "output_format": "png",
+      "output_file": "aisnap-promo",
+      "reference_images": [
+        {
+          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2F43175919-1dfa-49ed-9302-b15d6aa83756.png?x-oss-credential=LTAI5tKjcNxbSxktvpFqdYgH%2F20261111%2Fcn-shanghai%2Foss%2Faliyun_v4_request&x-oss-date=20261111T020620Z&x-oss-expires=3600&x-oss-signature=2499fb05a0c0bc715c1ec0e44fd3b4b75c4c40aee6183b8a40c8450c3e3fd3b5&x-oss-signature-version=OSS4-HMAC-SHA256",
+          "mime_type": "image/png"
+        },
+        {
+          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2Fff8e8624-d109-45e8-9f42-36bdeb0aac09.png?x-oss-credential=LTAI5tKjcNxbSxktvpFqdYgH%2F20261111%2Fcn-shanghai%2Foss%2Faliyun_v4_request&x-oss-date=20261111T020507Z&x-oss-expires=3600&x-oss-signature=38aba79820c7c8c921b462afa03459a2d93cfc25f4f540e18682157fe53eb4c9&x-oss-signature-version=OSS4-HMAC-SHA256",
+          "mime_type": "image/png"
+        }
+      ]
+    }
+  ]
+}

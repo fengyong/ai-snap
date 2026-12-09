@@ -1,0 +1,17 @@
+{
+  "requests": [
+    {
+      "prompt": "以图1这张宣传图为底图做一次局部修改。只改动下面三处，其余部分必须保持原样、完全不变：聚焦压暗效果与右下角终端的亮区、代码编辑器的代码内容与窗口位置、左下角的蓝色 logo 图标与 AISnap 大标题、英文副标题「macOS 原生截图标注工具」、中文标语「截下来，说明白，放心发出去」、底部三个功能标签「聚焦 / 序号 / 移动拖动」及其小字说明、右上角菜单栏的图标与时钟，全部原封不动保留。\n\n修改一：把代码编辑器窗口里那个被蓝色发光虚线选中框套住的 AISnap 蓝色图标删掉——图标、它外侧的蓝框和手柄、它右上的红色删除叉、它左下方的浅色残影、轨迹线和白色鼠标指针，全部删除，删除后那一块恢复成普通代码编辑器背景。然后把同样的「正在被拖动」效果改到第三个序号徽标上：\n- 在第 10 行 Text(\"AISnap\") 那一行的左侧，放一个橙红色 #FF6B4A 实心圆形序号徽标，白色数字 3，边缘干净锐利；\n- 这个徽标外套一个品牌蓝 #3D6FE0 的发光虚线选中框，四角和四边中点各有一个小的白色方形手柄，一共 8 个，选中框右上角有一个小的红色圆形删除叉按钮；\n- 徽标左下方保留一个半透明浅色残影轮廓（徽标原来的位置），两者之间有几道由实到虚的运动轨迹线；\n- 徽标右侧紧挨着一个白色箭头形状的鼠标指针。\n\n修改二：三个序号徽标从左到右依次为 ① ② ③，编号连续、不要跳号。现在第 5 行 @State private var sequence 左侧的是 ①，保持不变；第 8 行 Text(sequence) 左侧的那个徽标现在是错的「3」，把它改成 ②，它原本发出的白色箭头保持指向第 8 行 Text(sequence)；新放置的第 10 行 Text(\"AISnap\") 左侧的是 ③。徽标 ① 和 ② 各有一条干净的白色实心箭头，从圆边出发斜向指向对应的代码行，箭头头部是实心三角形；徽标 ③ 没有箭头。\n\n修改三：删掉右上角菜单栏里图标左侧那行糊掉的乱码小字（看起来像「C⌘A」的那几个字符），菜单栏保持干净，只留图标、Wi-Fi、电池和时钟。\n\n整体仍是深蓝黑 #0A0D18 色调，配色只用品牌蓝 #5B8DEF / #3D6FE0 与橙红 #FF6B4A。文字锐利不变形，不要新增人物、水印或其他多余元素。",
+      "aspect_ratio": "16:9",
+      "area": "4K",
+      "output_format": "png",
+      "output_file": "aisnap-promo",
+      "reference_images": [
+        {
+          "url": "https://matrix-internal-cn.oss-cn-shanghai.aliyuncs.com/user_file_upload_tmp%2F2026-11-11%2Fc22455bc-26e7-49fc-a815-d563ace002f5.png?x-oss-credential=LTAI5tKjcNxbSxktvpFqdYgH%2F20261111%2Fcn-shanghai%2Foss%2Faliyun_v4_request&x-oss-date=20261111T020803Z&x-oss-expires=3600&x-oss-signature=d83078a2a1dbd695203b0fb2c305659d0a227eff8957feac000692dde908d52e&x-oss-signature-version=OSS4-HMAC-SHA256",
+          "mime_type": "image/png"
+        }
+      ]
+    }
+  ]
+}
