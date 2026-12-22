@@ -36,6 +36,8 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     /// OCR 任务代号：每发起一次识别就自增，回调带回的代号对不上就整条丢弃。
     /// 没有它，先发起的慢任务后返回会把新图的结果盖掉。
     private var ocrGeneration = 0
+    /// 当前识别 / 已展示 OCR 结果对应的画布导出指纹；内容变了就作废结果与旧面板
+    private var ocrSourceFingerprint: Int?
     /// 是否有识别正在跑：按钮置灰，重复点击也不再并发第二个任务。
     private var ocrInFlight = false
     /// 工具栏上的 OCR 按钮：用来表达"已经收到、正在处理"。
@@ -238,6 +240,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 那几条边界在离屏进程里走不到（NSScreen.main 是 nil），抽出去才能逐个验证。
         let placement: AnchoredPlacement.Result?
         let initialOrigin: NSPoint
+        var initialCanvasX: CGFloat = 0
         if let anchor = anchored {
             let result = AnchoredPlacement.compute(
                 anchor: anchor,
@@ -246,6 +249,9 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
                 screenFrame: hostScreenFrame)
             placement = result
             initialOrigin = result.origin
+            // 工具栏比选区宽时窗口会左移以保证工具栏不出屏；画布必须反向补偿这个偏移，
+            // 保证画布在屏幕上的位置始终精确等于原选区，而不是跟着窗口左移。
+            initialCanvasX = anchor.minX - result.origin.x
         } else {
             placement = nil
             initialOrigin = NSPoint(x: screenFrame.midX - initialWidth / 2,
@@ -279,6 +285,10 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 前提：close() 里必须把应用主菜单一并清掉 —— setupMainMenu 的菜单项
         // target 是本窗口，窗口若被释放而菜单还在，点「撤销」就是悬挂 target。
         self.isReleasedWhenClosed = false
+        // 外窗可能比画布宽（工具栏折行后宽于窄选区，或右边缘触发左移补偿）。外窗必须透明，
+        // 只有画布本身绘制截图像素、工具栏容器绘制自己的背景，否则不透明底板会盖住周围画面。
+        self.isOpaque = false
+        self.backgroundColor = .clear
         self.anchoredRect = anchored
         // 【必须】windowShouldClose 只有在 delegate 被设上之后才会被调用。
         // 少了这一行，`windowShouldClose` 只是类上一个没人调用的普通方法 ——
@@ -299,8 +309,11 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
 
         // 标注画布
         annotationView = AnnotationView(image: image, pixelSize: pixelSize)
-        annotationView.frame = NSRect(x: 0, y: canvasBottom,
+        annotationView.frame = NSRect(x: initialCanvasX, y: canvasBottom,
                                       width: canvasW, height: canvasH)
+        annotationView.onContentSnapshotChanged = { [weak self] in
+            self?.invalidateOCRIfContentChanged()
+        }
         if fitScale < 1.0 {
             annotationView.setBoundsSize(imageSize)
         }
@@ -308,7 +321,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
 
         // Layer B 调试面板（建好但默认隐藏，见 ⌘D）
         let debugImageView = NSImageView(frame: NSRect(
-            x: canvasW + debugPadding,
+            x: initialCanvasX + canvasW + debugPadding,
             y: canvasBottom + (canvasH - debugHeight),
             width: debugWidth,
             height: debugHeight
@@ -328,7 +341,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         debugLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
         debugLabel.textColor = .secondaryLabelColor
         debugLabel.frame = NSRect(
-            x: canvasW + debugPadding,
+            x: initialCanvasX + canvasW + debugPadding,
             y: canvasBottom + canvasH - debugHeight - 16,
             width: debugWidth,
             height: 14
@@ -401,7 +414,21 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         resizeWindow(to: NSSize(width: newWidth, height: contentHeight),
                      container: container, toolbar: toolbar,
                      screen: hostScreenFrame)
+        // resizeWindow 是按「重算后的落点」补偿画布的；这里把窗口原点恢复成开关前的位置，
+        // 画布必须按**恢复后的**原点重新钉一次 —— 否则画布会跟着两个原点之差漂走，
+        // 就地编辑最要紧的那条不变量（画布屏幕左缘 == 选区左缘）当场失效。
         setFrameOrigin(originBefore)
+        pinCanvasToAnchor()
+    }
+
+    /// 把画布在窗口内的 x 钉回「画布屏幕左缘 == 选区左缘」。
+    ///
+    /// **任何一次 `setFrameOrigin` 之后都必须调它**：补偿值是从窗口原点推出来的
+    /// （`anchor.minX - windowOrigin.x`），窗口原点一变，旧补偿立刻作废。
+    /// 就地编辑是无边框窗口（contentRect == frame），所以 `frame.origin` 就是内容原点。
+    private func pinCanvasToAnchor() {
+        guard let anchor = anchoredRect else { return }
+        annotationView.frame.origin.x = anchor.minX - frame.origin.x
     }
 
     /// 按工具栏的实际需求调整窗口宽度，并同步容器与工具栏的框架。
@@ -427,6 +454,8 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
                 toolbarHeight: toolbarHeight,
                 screenFrame: hostScreenFrame)
             setFrameOrigin(result.origin)
+            // 同步补偿画布在窗口内的 x，使画布屏幕原点永远钉在选区左边缘
+            pinCanvasToAnchor()
         } else {
             setFrameOrigin(NSPoint(x: screen.midX - frame.width / 2,
                                    y: screen.midY - frame.height / 2))
@@ -782,7 +811,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // ── 9. 导出 ──
         baseY = openGroup(.export, "导出", labelWidth: 110)
         let saveBtn = makeToolbarButton(
-            title: "保存", tooltip: "保存为 PNG 文件",
+            title: "保存", tooltip: "保存为 PNG / JPEG / HEIC 文件",
             at: layouts[.export]!.xs[0],
             y: baseY + 12, tag: 300, action: #selector(saveImage))
         toolbar.addSubview(saveBtn)
@@ -1069,15 +1098,18 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         close()
     }
 
-    /// 识别截图里的文字（本地离线），结果复制到剪贴板并在画布上框出位置。
+    /// 识别截图里的文字（本地离线），按阅读顺序列在结果面板里供用户挑选复制。
     ///
     /// 之所以要把结果框出来：OCR 如果只往剪贴板里塞文字，用户没法判断是"没识别到"
     /// 还是"识别错了"——只能粘贴到别处再对比。框出来就能一眼看出它读到了哪几块。
     ///
-    /// 识别用的是**原始截图**，与已经画上去的标注无关（涂掉的文字照样能认出来）。
-    @objc private func runOCR() {
+    /// 识别用的是**当前合成后的对外图像**（含打码效果），与保存/复制的画面一致。
+    ///
+    /// 非 private：`export_trust_probe` 要在真实 run loop 下发起一次识别，
+    /// 断言「识别途中画布再改动 → 这个任务的结果整条作废、不出面板」。
+    @objc func runOCR() {
         guard !ocrInFlight else { return }   // 识别中再点：不并发第二个任务
-        guard let image = annotationView.baseCGImage else {
+        guard let (image, canvasSize) = makeOCROutputImage() else {
             flashHUD("没有可识别的图像")
             return
         }
@@ -1085,14 +1117,19 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         ocrButton?.isEnabled = false
         ocrGeneration += 1
         let generation = ocrGeneration
+        ocrSourceFingerprint = annotationView.contentFingerprint
         flashHUD("正在识别文字…")
 
-        let canvasSize = annotationView.baseImage.size
         TextRecognizer.recognize(in: image, canvasSize: canvasSize) { [weak self] result in
             guard let self = self else { return }
             // 过期任务（换了图、关了窗、或又发起了一次识别）：整条丢弃 —— 既不出面板，
             // 也不动上一次的识别框。没有这一步，慢任务后返回会把新结果盖掉。
             guard generation == self.ocrGeneration else { return }
+            // 识别期间画布又变了（例如补打了一块码）：结果已不代表当前画面，直接丢弃
+            guard self.annotationView.contentFingerprint == self.ocrSourceFingerprint else {
+                self.invalidateOCRTasks()
+                return
+            }
             self.ocrInFlight = false
             self.ocrButton?.isEnabled = true
             // 「引擎失败」与「图里没有文字」必须给出不同的提示：
@@ -1115,8 +1152,22 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         }
     }
 
+    /// OCR 的输入图像：当前合成后的对外图像（含打码效果，不含编辑器选中框/识别框）。
+    /// 非 private：探针据此断言打码区域在 OCR 输入里已经被糊平，而不是透传原图。
+    func makeOCROutputImage() -> (image: CGImage, pointSize: CGSize)? {
+        let composited = annotationView.compositeImage()
+        guard let cg = composited.representations
+            .compactMap({ $0 as? NSBitmapImageRep }).first?.cgImage
+            ?? composited.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return (cg, composited.size)
+    }
+
     /// 弹出 OCR 结果面板（已有旧的就换掉）。
-    private func presentOCRResults(_ items: [RecognizedText]) {
+    ///
+    /// 非 private：`export_trust_probe` 要直接摆出一个「已展示结果」的状态，
+    /// 才能断言内容变化后它被作废 —— 光看空状态是测不出这条链路的。
+    func presentOCRResults(_ items: [RecognizedText]) {
+        ocrSourceFingerprint = annotationView.contentFingerprint
         ocrResultWindow?.close()          // 关闭旧面板时它的 onClose 会清掉画布上的框
 
         let panel = OCRResultWindow(items: items)
@@ -1146,7 +1197,28 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     private func invalidateOCRTasks() {
         ocrGeneration += 1
         ocrInFlight = false
+        ocrSourceFingerprint = nil
         ocrButton?.isEnabled = true
+    }
+
+    /// 画布内容变化后，只要指纹确实偏离了 OCR 取样时的版本，就作废在跑任务与已展示面板。
+    /// 仅移动选中框、悬停指示等不改变导出指纹的操作不会误关面板。
+    private func invalidateOCRIfContentChanged() {
+        guard ocrInFlight || ocrResultWindow != nil else { return }
+        guard annotationView.contentFingerprint != ocrSourceFingerprint else { return }
+        invalidateOCRTasks()
+        ocrResultWindow?.close()
+        ocrResultWindow = nil
+        annotationView.showOCRHighlights([])
+    }
+
+    /// 当前 OCR 状态快照。
+    ///
+    /// 非 private：`export_trust_probe` 据此断言「识别后画布再改动 → 在跑任务与已展示面板
+    /// 都已作废」。这条链路是 12-22 那批修复里的 P0（否则用户能复制到打码前的过期文字），
+    /// 却没有别的可观测出口 —— 面板是私有引用、识别框在画布上，都不该为了测试被放开。
+    var ocrSnapshot: (panelOpen: Bool, inFlight: Bool, generation: Int) {
+        (ocrResultWindow != nil, ocrInFlight, ocrGeneration)
     }
 
     /// Tab / ⇧Tab：按工具栏顺序循环切换绘图工具。
@@ -1235,7 +1307,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
                     return
                 }
                 do {
-                    try data.write(to: url)
+                    try data.write(to: url, options: .atomic)
                     // 写成功了才算送出：失败时保留未保存状态，关窗仍会确认。
                     // 标记的是合成那一刻的版本（见上）。
                     DispatchQueue.main.async {
@@ -1324,21 +1396,21 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let data = ImageEncode.png(from: cgImage) else { return }
             do {
-                try data.write(to: url)
+                try data.write(to: url, options: .atomic)
             } catch {
                 return
             }
-            DispatchQueue.main.async { [weak self] in
-                // 窗口可能在这期间被关掉（`self` 是弱引用捕获）。关掉了就不该再往
-                // 剪贴板补写文件 URL —— 那是给一个已经不存在的窗口擦屁股。
-                // 写成 `self != nil` 而不是 `guard let self`：绑定的 `self` 后面
-                // 并没被用到，编译器会报「defined but never used」（既有告警，
-                // 2026-11-11 随 O8 重新编译才暴露出来），而这里的语义就是判空。
-                guard self != nil else { return }
+            // 刻意不捕获窗口 self：Enter「复制并关闭」会立即关窗并释放窗口引用，
+            // 补写文件 URL 仍应完成；只操作剪贴板本身，并校验期间无人改过剪贴板。
+            DispatchQueue.main.async {
                 let pb = NSPasteboard.general
                 guard pb.changeCount == changeCountAtCopy + 1 else { return }
                 pb.clearContents()
-                pb.writeObjects([image, url as NSURL])
+                if !pb.writeObjects([image, url as NSURL]) {
+                    // 补写失败时退回第一段已成功的纯图片内容，不能把剪贴板清空留在失败态
+                    pb.clearContents()
+                    _ = pb.writeObjects([image])
+                }
             }
         }
     }
@@ -1483,6 +1555,12 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         - 模糊：拖拽框选一块区域，替换为高斯模糊
         - 橡皮：拖拽抹掉经过的标注对象（可撤销，整笔算一步）
         - 取色：移到目标处单击，颜色成为当前颜色，HEX 自动复制到剪贴板
+        - 画笔（P）/ 马克笔（M）：自由手绘，整笔可选中、移动、旋转、撤销
+        - 放大镜（G）：单击放置 2.5× 放大区，拖动换取样位置（不会穿透打码露出原图）
+
+        【区域选区】
+        - 拖拽框选，松手进入可调整态：拖内部移动、拖 8 个手柄缩放、框外拖拽重选
+        - 方向键微调 ±1pt（按住 Shift ±10pt）；双击或 Enter 确认进标注，Esc 退出
 
         【取色器】
         - 移动鼠标即显示 11×11 放大镜与色值，长按拖拽可以边移边比色
@@ -1496,7 +1574,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
           因此"先打码、再画箭头"和"先画箭头、再打码"结果一样
         - 选中后按 Option 拖拽可以旋转，理论上模糊区会略微错位，
           打码区域仍完整覆盖，不会漏出原文
-        - 打码强度固定（马赛克 12 点、模糊半径 12 点），暂未提供调节入口
+        - 打码强度可在「偏好设置 → 通用」调节（0.5–3.0 倍，作用于之后新画的打码）
 
         【文字标注】
         - 单击画布即可输入，放完就能打字，不用再点第二次
@@ -1545,11 +1623,12 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         - Enter        复制到剪贴板并关闭窗口（最常用，一步到位）
         - F3           把这张图钉在屏幕上，然后关闭窗口
         - ⌘C           复制到剪贴板（不关窗口）
-        - ⌘S           保存为 PNG 文件
+        - ⌘S           保存为文件（PNG / JPEG / HEIC）
+        - P / M / G    切换画笔 / 马克笔 / 放大镜
         - Tab / ⇧Tab   循环切换绘图工具
         - 1 ~ 9        直接选中前 9 个绘图工具（按工具栏从左到右的顺序）
         - 0 / - / =    直接选中第 10 / 11 / 12 个（模糊 / 橡皮 / 取色）
-        - Esc          取消选中，回到绘制模式
+        - Esc          中断手势回退 / 取消选中 / 清除识别框
         - Delete       删除选中的对象（连同挂在它上面的箭头）
         - ⌘Z / ⇧⌘Z     撤销 / 重做
         - ⌘D           显示 / 隐藏右侧的 Layer B 调试面板（开发用，默认隐藏）
@@ -1564,9 +1643,9 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         贴图会跟随你切换桌面和全屏应用，并且不会被后续截图拍进去。
         
         【导出】
-        - 保存：导出为 PNG 文件
-        - 复制：复制到系统剪贴板（同时写入图片内容和图片文件，
-          因此既可直接粘贴到聊天窗口，也能在访达里 ⌘V 存成 .png）
+        - 保存：导出为 PNG / JPEG / HEIC（写盘失败会保留画布并提示原因）
+        - 复制：复制到系统剪贴板（写入图片内容，并尽快补上图片文件 URL，
+          因此既可粘贴到聊天窗口，也可在访达里 ⌘V 存成 .png；若期间又复制了别的内容则不再改写）
         - 贴图：把当前画面钉在屏幕上（F3），可拖动、滚轮缩放、双击关闭
 
         【文字识别（OCR）】
@@ -1574,14 +1653,14 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
           （识别期间按钮会变灰，重复点击不会开第二个任务）
         - 识别到的地方会在画布上框出来，按 Esc 清除
         - 完全本地离线（系统自带 Vision），不需要联网、不需要账号
-        - 识别的是原始截图，与已经画上去的标注无关
-        - 大图识别需要几百毫秒，期间界面不会卡住（在后台线程跑）
+        - 识别的是当前对外合成画面（包含打码效果）；识别后若再改打码或标注，
+          旧识别结果会自动失效，避免复制过期文字
 
         【截图历史】
-        - 每次截图都会在原图留一份（含没有保存的），最多最近 \(CaptureHistory.maximumEntries) 张
-        - 状态栏菜单 →「截图历史…」可浏览、重新编辑、复制、删除或清空
-        - 截图常含敏感内容：不需要就清空，或到「偏好设置 → 截图历史」里关掉
-          （关掉后连写盘都不发生）
+        - 每次截图都会在原图留一份（不含后续标注与打码），最多最近 \(CaptureHistory.maximumEntries) 张
+        - 状态栏菜单 →「截图历史…」可浏览、用原图重新标注、复制、删除或清空
+        - 截图常含敏感内容：不需要就清空，或到「偏好设置 → 通用 → 保留截图历史」关掉
+          （关掉后连写盘都不发生；已有文件不会被自动删除）
 
         【设置会自动记住】
         线宽、颜色、线型、箭头样式、调色板、水印与上次使用的工具都会保存下来，

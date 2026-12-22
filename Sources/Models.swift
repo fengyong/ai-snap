@@ -460,10 +460,10 @@ enum UndoAction {
                 zOrderAfter: [UInt32])
     /// 移动了对象（撤销 = 反向移动）；`detached` 记录被解除的附着，撤销时一并恢复
     case move(colorKey: UInt32, delta: CGVector, detached: DetachedAttachments?)
-    /// 旋转了对象
-    case rotate(colorKey: UInt32, angle: CGFloat)
-    /// 缩放了对象
-    case scale(colorKey: UInt32, factor: CGFloat)
+    /// 旋转了对象；若旋转的是已附着箭头，先解除其自身附着并把原附着快照记在 `detached`
+    case rotate(colorKey: UInt32, angle: CGFloat, detached: DetachedAttachments? = nil)
+    /// 缩放了对象；`detached` 语义同 `rotate`
+    case scale(colorKey: UInt32, factor: CGFloat, detached: DetachedAttachments? = nil)
     /// 用边/角手柄调整了矩形族形状的宽高（撤销 = 还原旧尺寸**与旧位置**）。
     /// 与 `.scale`（等比、按倍率）分开：手柄调整是**单维度**的，倍率表达不了
     /// 「只改宽不改高」。
@@ -718,19 +718,20 @@ struct FingerprintHasher {
         hash = hash &* 31 &+ Int((scalar * 1000).rounded())
     }
 
-    /// 中心坐标：整点精度（与画布原实现逐项一致）。
+    /// 中心坐标：与标量一致的 0.001 精度。整点量化会漏掉 <0.5pt 的位移，
+    /// 使真实移动无法触发关窗前的未送出提醒。
     mutating func combine(_ point: CGPoint) {
-        hash = hash &* 31 &+ Int(point.x.rounded())
-        hash = hash &* 31 &+ Int(point.y.rounded())
+        hash = hash &* 31 &+ Int((point.x * 1000).rounded())
+        hash = hash &* 31 &+ Int((point.y * 1000).rounded())
     }
 
-    /// 包围盒尺寸：整点精度（与画布原实现逐项一致）。
+    /// 包围盒尺寸：0.001 精度（与尺寸字段标量一致）。
     mutating func combine(_ size: CGSize) {
-        hash = hash &* 31 &+ Int(size.width.rounded())
-        hash = hash &* 31 &+ Int(size.height.rounded())
+        hash = hash &* 31 &+ Int((size.width * 1000).rounded())
+        hash = hash &* 31 &+ Int((size.height * 1000).rounded())
     }
 
-    /// 颜色：RGB 各 0–255（与画布原实现逐项一致）。
+    /// 颜色：RGBA（含 alpha；漏掉 alpha 会把「改透明度」误判成未改动）。
     ///
     /// 必须在**自己的 DeviceRGB 空间**取分量 —— 别处构造的同色可能带着不同的
     /// 色彩空间，直接取分量会差 ±1（与 `HitTestBuffer` 里同源的坑）。
@@ -739,6 +740,7 @@ struct FingerprintHasher {
             hash = hash &* 31 &+ Int((c.redComponent * 255).rounded())
             hash = hash &* 31 &+ Int((c.greenComponent * 255).rounded())
             hash = hash &* 31 &+ Int((c.blueComponent * 255).rounded())
+            hash = hash &* 31 &+ Int((c.alphaComponent * 1000).rounded())
         }
     }
 
@@ -2190,22 +2192,29 @@ class FreehandShape: AnnotationObject, LineWidthSupporting, RotatableShape {
     // MARK: Selection & Snap
 
     func selectionHandlePoints() -> [CGPoint] {
-        // 笔画没有角点；给首/尾两点当手柄（选择特效画在这些位置）
+        // 笔画没有角点；给首/尾两点当手柄。绘制绕 center 旋转 rotation，
+        // 手柄也必须做同一变换，否则旋转后手柄/选择框漂在旧笔画位置。
         var handles: [CGPoint] = []
-        if let first = points.first { handles.append(first) }
-        if let last = points.last, points.count > 1 { handles.append(last) }
+        if let first = points.first {
+            handles.append(rotatePoint(first, around: center, by: rotation))
+        }
+        if let last = points.last, points.count > 1 {
+            handles.append(rotatePoint(last, around: center, by: rotation))
+        }
         return handles
     }
 
     func snapPoints() -> [SnapPoint] {
-        var points: [SnapPoint] = [SnapPoint(point: center, type: .center)]
+        var result: [SnapPoint] = [SnapPoint(point: center, type: .center)]
         if let first = self.points.first {
-            points.append(SnapPoint(point: first, type: .endpoint))
+            result.append(SnapPoint(point: rotatePoint(first, around: center, by: rotation),
+                                    type: .endpoint))
         }
         if let last = self.points.last, self.points.count > 1 {
-            points.append(SnapPoint(point: last, type: .endpoint))
+            result.append(SnapPoint(point: rotatePoint(last, around: center, by: rotation),
+                                    type: .endpoint))
         }
-        return points
+        return result
     }
 
     // MARK: 周长（折线弧长参数化，供箭头附着）
@@ -2357,8 +2366,12 @@ class MagnifierShape: AnnotationObject, CenteredShape {
     /// 描边环宽
     var lineWidth: CGFloat
 
-    /// 底图与倍率（handler 注入；缺省 nil 时绘制退化为毛玻璃白）
-    var sourceImage: CGImage?
+    /// 取样底图与倍率（缺省 nil 时绘制退化为毛玻璃白）。
+    /// 画布会注入「已应用全部打码的安全底图」，防止放大镜穿透遮挡；
+    /// 换源时必须清掉内容缓存（安全底图与原图宽高相同，只靠 width 键会命中旧缓存）。
+    var sourceImage: CGImage? {
+        didSet { cache = nil }
+    }
     var pixelScale: CGFloat = 1
 
     static let defaultRadius: CGFloat = 60
@@ -2436,21 +2449,30 @@ class MagnifierShape: AnnotationObject, CenteredShape {
         ctx.restoreGState()
     }
 
+    /// 放大镜实际读取的底图区域（画布点，轴对齐）。
+    ///
+    /// 非 private：画布据此判断「这块区域有没有压着打码」—— 没压着就不必为安全底图
+    /// 重建整张位图（见 `AnnotationView.privacySafeBaseImage`）。**必须与 `contentImage`
+    /// 裁剪用的矩形是同一个**，否则短路判断会和实际取样脱节，等于给穿透留后门。
+    var sampledRect: CGRect {
+        let sampleRadius = radius / max(zoom, 1)
+        return CGRect(x: center.x - sampleRadius, y: center.y - sampleRadius,
+                      width: sampleRadius * 2, height: sampleRadius * 2)
+    }
+
     /// 放大内容（带自失效缓存）：裁底图上「圆心周围 radius/zoom」的区域，
     /// 交给 CG 在 draw 时放大铺满镜面。
     private func contentImage() -> CGImage? {
         guard let source = sourceImage else { return nil }
         let key = ContentKey(x: center.x, y: center.y, radius: radius,
                              zoom: zoom, pixelScale: pixelScale,
-                             sourceWidth: source.width)
+                             sourceWidth: source.width, sourceHeight: source.height)
         if let cached = cache, cached.key == key { return cached.image }
 
         let imageSize = CGSize(width: source.width, height: source.height)
         let canvasSize = CGSize(width: imageSize.width / max(pixelScale, 0.01),
                                 height: imageSize.height / max(pixelScale, 0.01))
-        let sampleRadius = radius / max(zoom, 1)
-        let sampleRect = CGRect(x: center.x - sampleRadius, y: center.y - sampleRadius,
-                                width: sampleRadius * 2, height: sampleRadius * 2)
+        let sampleRect = sampledRect
         // 画布点 → 底图像素：与打码/选区裁剪同一套换算（缩放反推 + Y 翻转），
         // 不自己再写一遍翻转公式
         let pixelRect = ScreenGeometry.pixelRect(
@@ -2465,7 +2487,7 @@ class MagnifierShape: AnnotationObject, CenteredShape {
 
     private struct ContentKey: Equatable {
         let x: CGFloat, y: CGFloat, radius: CGFloat
-        let zoom: CGFloat, pixelScale: CGFloat, sourceWidth: Int
+        let zoom: CGFloat, pixelScale: CGFloat, sourceWidth: Int, sourceHeight: Int
     }
 
     private var cache: (key: ContentKey, image: CGImage)?

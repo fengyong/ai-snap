@@ -90,8 +90,12 @@ class AnnotationView: NSView {
             if watermarkConfig.enabled != oldValue.enabled {
                 Preferences.shared.watermarkEnabled = watermarkConfig.enabled
             }
+            onContentSnapshotChanged?()
         }
     }
+
+    /// 内容可能发生变化后的通知（由标注窗口比对完整导出指纹后决定是否失效 OCR 等派生结果）。
+    var onContentSnapshotChanged: (() -> Void)?
 
     // 当前被选中的对象 key。非 private：撤销/重做扩展会清空它
     var selectedKey: UInt32?
@@ -124,6 +128,10 @@ class AnnotationView: NSView {
     private var pendingDetach: DetachedAttachments?
     private var rotateStartAngle: CGFloat = 0
     private var scaleStartFactor: CGFloat = 1
+    private var rotateStartDetached: DetachedAttachments?
+    private var scaleStartDetached: DetachedAttachments?
+    /// 「原图 + 全部打码形状」的合成底图缓存（不含箭头/文字/装饰），供放大镜安全取样
+    private var safeBaseCache: (key: Int, image: CGImage)?
 
     // 调试面板：外部挂载的 NSImageView，用于实时显示 Layer B 可视化
     weak var debugImageView: NSImageView?
@@ -148,19 +156,29 @@ class AnnotationView: NSView {
             h = h &* 31 &+ Int(key)
             h = h &* 31 &+ o.stateFingerprint
         }
-        return h
+        // 水印参与最终导出，必须计入导出状态指纹
+        var wm = FingerprintHasher(seed: h)
+        wm.combine(watermarkConfig.enabled)
+        wm.combine(watermarkConfig.text)
+        wm.combine(watermarkConfig.fontSize)
+        wm.combine(watermarkConfig.color)
+        wm.combine(watermarkConfig.tiled)
+        wm.combine(watermarkConfig.tileSpacing)
+        wm.combine(watermarkConfig.angle)
+        return wm.result
     }
 
     /// 最近一次"内容已送出"（保存 / 复制 / 贴图）时的指纹；nil = 本次会话还没送出过
     private var exportedFingerprint: Int?
 
-    /// 是否还有**未送出的、且确实存在于画布上的**标注。
+    /// 是否还有**未送出的**导出内容（标注或启用中的水印）。
     /// 关窗 / 放弃截图前用它决定要不要弹确认。
     ///
     /// 不用 `!undoStack.isEmpty`：画完又全部删掉、或刚导出过没再改，
     /// 这两种情况画布上都没什么可丢的，却会白弹一次确认框。
     var hasUnsavedAnnotations: Bool {
-        guard !objects.isEmpty else { return false }
+        let hasContent = !objects.isEmpty || (watermarkConfig.enabled && !watermarkConfig.text.isEmpty)
+        guard hasContent else { return false }
         return contentFingerprint != exportedFingerprint
     }
 
@@ -253,6 +271,7 @@ class AnnotationView: NSView {
         hitTestBuffer.redrawAll(objects: objects, zOrder: zOrder)
         refreshDebugView()
         needsDisplay = true
+        onContentSnapshotChanged?()
         return true
     }
 
@@ -303,6 +322,7 @@ class AnnotationView: NSView {
         hitTestBuffer.redrawAll(objects: objects, zOrder: zOrder)   // 拖拽期间省下的那一次
         refreshDebugView()
         needsDisplay = true
+        onContentSnapshotChanged?()
     }
 
     // MARK: 橡皮擦状态
@@ -538,6 +558,7 @@ class AnnotationView: NSView {
                 let angle = atan2(point.y - obj.center.y, point.x - obj.center.x)
                 state = .rotating(colorKey: key, lastAngle: angle)
                 rotateStartAngle = 0
+                rotateStartDetached = nil
                 needsDisplay = true
                 return
             }
@@ -547,6 +568,7 @@ class AnnotationView: NSView {
                 if dist > 1 {
                     state = .scaling(colorKey: key, lastDistance: dist)
                     scaleStartFactor = 1
+                    scaleStartDetached = nil
                 }
                 needsDisplay = true
                 return
@@ -694,6 +716,20 @@ class AnnotationView: NSView {
             rotateStartAngle += deltaAngle
             state = .rotating(colorKey: colorKey, lastAngle: currentAngle)
 
+            // 直接旋转箭头会移动端点：解除自身附着并留快照供撤销恢复；
+            // 旋转父形状则立即刷新挂在它上面的箭头。
+            if let arrow = obj as? Arrow {
+                if arrow.startAttachment != nil || arrow.endAttachment != nil {
+                    let start = rotateStartDetached?.start ?? arrow.startAttachment
+                    let end = rotateStartDetached?.end ?? arrow.endAttachment
+                    rotateStartDetached = DetachedAttachments(key: colorKey, start: start, end: end)
+                    arrow.startAttachment = nil
+                    arrow.endAttachment = nil
+                }
+            } else {
+                updateAttachedArrows(forParent: colorKey)
+            }
+
             hitLayerDirty = true   // 拖拽期间不重绘，读命中层前统一补（见 flushHitLayerIfNeeded）
             refreshDebugView()
             needsDisplay = true
@@ -719,6 +755,17 @@ class AnnotationView: NSView {
                         obj.scale(by: factor)
                         scaleStartFactor *= factor
                         state = .scaling(colorKey: colorKey, lastDistance: currentDist)
+                        if let arrow = obj as? Arrow {
+                            if arrow.startAttachment != nil || arrow.endAttachment != nil {
+                                let start = scaleStartDetached?.start ?? arrow.startAttachment
+                                let end = scaleStartDetached?.end ?? arrow.endAttachment
+                                scaleStartDetached = DetachedAttachments(key: colorKey, start: start, end: end)
+                                arrow.startAttachment = nil
+                                arrow.endAttachment = nil
+                            }
+                        } else {
+                            updateAttachedArrows(forParent: colorKey)
+                        }
                     }
                 }
             }
@@ -793,6 +840,7 @@ class AnnotationView: NSView {
             // 相对**当前**中心写，每个事件都收敛到同一个绝对目标，与事件数无关。
             obj.move(by: CGVector(dx: worldCenter.x - obj.center.x,
                                   dy: worldCenter.y - obj.center.y))
+            updateAttachedArrows(forParent: colorKey)
             hitLayerDirty = true
             needsDisplay = true
 
@@ -917,28 +965,34 @@ class AnnotationView: NSView {
 
         case .rotating(let colorKey, _):
             if abs(rotateStartAngle) > 0.001 {
-                undoStack.append(.rotate(colorKey: colorKey, angle: rotateStartAngle))
+                undoStack.append(.rotate(colorKey: colorKey, angle: rotateStartAngle,
+                                         detached: rotateStartDetached))
                 redoStack.removeAll()
             } else if rotateStartAngle != 0, let obj = objects[colorKey] {
-                // 同理：没记账就把旋转回退掉
+                // 同理：没记账就把旋转与附着解除一起回退掉
                 obj.rotate(by: -rotateStartAngle)
-                updateAttachedArrows(forParent: colorKey)
+                restoreDetachedAttachments(rotateStartDetached)
                 hitTestBuffer.redrawAll(objects: objects, zOrder: zOrder)
                 refreshDebugView()
             }
+            updateAttachedArrows(forParent: colorKey)
             rotateStartAngle = 0
+            rotateStartDetached = nil
 
         case .scaling(let colorKey, _):
             if abs(scaleStartFactor - 1) > 0.001 {
-                undoStack.append(.scale(colorKey: colorKey, factor: scaleStartFactor))
+                undoStack.append(.scale(colorKey: colorKey, factor: scaleStartFactor,
+                                        detached: scaleStartDetached))
                 redoStack.removeAll()
             } else if scaleStartFactor != 1, let obj = objects[colorKey] {
                 obj.scale(by: 1.0 / scaleStartFactor)
-                updateAttachedArrows(forParent: colorKey)
+                restoreDetachedAttachments(scaleStartDetached)
                 hitTestBuffer.redrawAll(objects: objects, zOrder: zOrder)
                 refreshDebugView()
             }
+            updateAttachedArrows(forParent: colorKey)
             scaleStartFactor = 1
+            scaleStartDetached = nil
 
         case .resizing(let colorKey, _, let startCenter, let startWidth, let startHeight, _):
             if let obj = objects[colorKey] as? RectResizable,
@@ -988,6 +1042,7 @@ class AnnotationView: NSView {
         activeSnapPoint = nil
         drawingFromCenter = false
         needsDisplay = true
+        onContentSnapshotChanged?()
     }    // MARK: - Keyboard
 
     override func keyDown(with event: NSEvent) {
@@ -1143,16 +1198,20 @@ class AnnotationView: NSView {
         case .rotating(let colorKey, _):
             if let obj = objects[colorKey], rotateStartAngle != 0 {
                 obj.rotate(by: -rotateStartAngle)
+                restoreDetachedAttachments(rotateStartDetached)
                 updateAttachedArrows(forParent: colorKey)
             }
             rotateStartAngle = 0
+            rotateStartDetached = nil
 
         case .scaling(let colorKey, _):
             if let obj = objects[colorKey], scaleStartFactor != 1, scaleStartFactor != 0 {
                 obj.scale(by: 1.0 / scaleStartFactor)
+                restoreDetachedAttachments(scaleStartDetached)
                 updateAttachedArrows(forParent: colorKey)
             }
             scaleStartFactor = 1
+            scaleStartDetached = nil
 
         case .erasing:
             // 橡皮擦在**拖拽途中就已经真删了**对象（见 erase(at:)），而 Esc 会把 state
@@ -1234,6 +1293,7 @@ class AnnotationView: NSView {
         hitTestBuffer.redrawAll(objects: objects, zOrder: zOrder)
         refreshDebugView()
         needsDisplay = true
+        onContentSnapshotChanged?()
     }
 
     /// 把对象（连同挂在它上面的箭头）从画布上摘下来，返回被摘掉的东西。
@@ -1547,6 +1607,9 @@ class AnnotationView: NSView {
         // 3. 按 Z 序绘制所有对象
         for key in zOrder {
             guard let obj = objects[key] else { continue }
+            if let mag = obj as? MagnifierShape {
+                bindMagnifierToSafeSource(mag)
+            }
             obj.draw(in: ctx)
 
             // 选中状态：画端点手柄
@@ -1672,6 +1735,7 @@ class AnnotationView: NSView {
             state = .idle
         }
         needsDisplay = true
+        onContentSnapshotChanged?()
     }
 
     /// 单击放置类工具（序号、贴纸）。返回是否真的放置了对象。
@@ -1809,6 +1873,86 @@ class AnnotationView: NSView {
         return image
     }
 
+    /// 让放大镜从「原图 + 全部打码形状」的安全底图取样，避免放大镜把马赛克/模糊下的
+    /// 原图重新清晰放大并叠到打码上层（导出与屏幕预览共用这条规则）。
+    private func bindMagnifierToSafeSource(_ mag: MagnifierShape) {
+        guard let safe = privacySafeBaseImage(forSampleRect: mag.sampledRect) else { return }
+        if mag.sourceImage !== safe {
+            mag.sourceImage = safe   // didSet 会清掉放大镜自身的裁剪缓存
+        }
+    }
+
+    /// 生成并缓存「底图 + 全部 RedactionShape（按 z 序）」的位图。
+    /// 不含箭头、文字、水印等装饰：放大镜只透视底层画面与遮挡结果，不把装饰叠进镜面取样。
+    ///
+    /// `sampleRect` 是**这一个**放大镜实际读取的区域（画布点）。传了它就先做一次短路：
+    /// 取样区域没压着任何打码时直接返回原图 —— 这块区域里安全底图与原图逐像素相同，
+    /// 合成它纯属浪费。短路是纯优化，**不成立时的兜底永远是完整安全底图**，所以判错
+    /// 的方向被限制成「多合成一次」，而不是「穿透」。
+    ///
+    /// 为什么必须短路：打码的 `stateFingerprint` 含位置，拖动/缩放一块打码时每帧都会
+    /// 让缓存键失配，于是每帧新建一张全像素位图（4K 约 33MB）并重绘底图 + 全部打码。
+    private func privacySafeBaseImage(forSampleRect sampleRect: CGRect? = nil) -> CGImage? {
+        var redactionKeys: [(UInt32, RedactionShape)] = []
+        for key in zOrder {
+            if let red = objects[key] as? RedactionShape {
+                redactionKeys.append((key, red))
+            }
+        }
+        guard !redactionKeys.isEmpty else {
+            safeBaseCache = nil
+            return baseCGImage
+        }
+
+        if let sampleRect {
+            // 打码的绘制严格裁在自身路径内（`RedactionShape.draw` 先 clip 再贴图），
+            // 而 `boundingBox` 是它旋转后的外接矩形再外扩 1pt —— 也就是说打码**不可能**
+            // 在自己的 boundingBox 之外改动任何一个像素。这里再外扩 2pt 吃掉
+            // 「点 → 像素」换算的取整误差，判据就严格保守。
+            let probe = sampleRect.insetBy(dx: -2, dy: -2)
+            let touches = redactionKeys.contains { $0.1.boundingBox.intersects(probe) }
+            guard touches else { return baseCGImage }
+        }
+
+        var hasher = FingerprintHasher(seed: 77)
+        for (key, red) in redactionKeys {
+            hasher.combine(Int(key))
+            hasher.combine(red.stateFingerprint)
+        }
+        let key = hasher.result
+        if let cached = safeBaseCache, cached.key == key {
+            return cached.image
+        }
+
+        let pointSize = baseImage.size
+        let pixels = exportPixelSize
+        let scaleX = max(pixels.width / max(pointSize.width, 1), 0.01)
+        let scaleY = max(pixels.height / max(pointSize.height, 1), 0.01)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                         pixelsWide: max(Int(pixels.width), 1),
+                                         pixelsHigh: max(Int(pixels.height), 1),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else {
+            return baseCGImage
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.scaleBy(x: scaleX, y: scaleY)
+            baseImage.draw(in: CGRect(origin: .zero, size: pointSize))
+            for (_, red) in redactionKeys {
+                red.draw(in: ctx)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let image = rep.cgImage else { return baseCGImage }
+        safeBaseCache = (key, image)
+        return image
+    }
+
     /// 把底图、聚光灯遮罩、所有对象、水印渲染进给定上下文（坐标是"点"）
     private func render(into ctx: CGContext, pointSize: NSSize) {
         let rect = CGRect(origin: .zero, size: pointSize)
@@ -1817,6 +1961,9 @@ class AnnotationView: NSView {
         drawSpotlightOverlay(in: ctx)
         for key in zOrder {
             if let obj = objects[key] {
+                if let mag = obj as? MagnifierShape {
+                    bindMagnifierToSafeSource(mag)
+                }
                 // 用 drawForExport 而不是 draw：聚光灯的虚线边框是编辑器 UI，
                 // 不该出现在导出图里（其余类型默认行为与 draw 相同）
                 obj.drawForExport(in: ctx)

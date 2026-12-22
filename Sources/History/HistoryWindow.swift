@@ -142,10 +142,10 @@ final class HistoryWindow: NSWindow {
         row.addSubview(timeLabel)
 
         let sizeLabel = NSTextField(labelWithString:
-            "\(entry.pixelWidth) × \(entry.pixelHeight) 像素")
+            "原图（不含标注与打码） · \(entry.pixelWidth) × \(entry.pixelHeight) px")
         sizeLabel.font = NSFont.systemFont(ofSize: 11)
         sizeLabel.textColor = .secondaryLabelColor
-        sizeLabel.frame = NSRect(x: 198, y: rowHeight - 66, width: 260, height: 16)
+        sizeLabel.frame = NSRect(x: 198, y: rowHeight - 66, width: 330, height: 16)
         row.addSubview(sizeLabel)
 
         // 按钮：打开（重新编辑）最常用，放最左
@@ -180,8 +180,8 @@ final class HistoryWindow: NSWindow {
 
     private func tooltip(for title: String) -> String {
         switch title {
-        case "打开": return "在这个截图上继续标注（重新编辑）"
-        case "复制": return "复制到剪贴板"
+        case "打开": return "用原始截图重新标注（不含之前的标注与打码）"
+        case "复制": return "复制这张原始截图到剪贴板（不含标注与打码）"
         case "显示": return "在访达中显示文件"
         default:     return "从历史里删除这一张"
         }
@@ -229,7 +229,9 @@ final class HistoryWindow: NSWindow {
                                            height: CGFloat(image.height) / scale))
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.writeObjects([nsImage])
+        if !pasteboard.writeObjects([nsImage]) {
+            NSSound.beep()
+        }
     }
 
     @objc private func revealRow(_ sender: NSButton) {

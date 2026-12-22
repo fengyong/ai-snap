@@ -1,6 +1,11 @@
 import Cocoa
 import ScreenCaptureKit
 
+/// 只弱引用覆盖层的辅助盒：回调闭包强持有盒子，盒子弱持有覆盖层，避免闭包循环引用
+private final class WeakRegionSelectionBox {
+    weak var value: RegionSelectionWindow?
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var statusItem: NSStatusItem!
     /// 状态栏菜单。不再直接挂到 `statusItem.menu`（那样左键/右键都只会弹菜单、无法绑动作），
@@ -23,6 +28,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// 溜过守卫，于是调度出两次捕获、第二次覆盖 `annotationWindow` 引用。
     /// 进入选择模式之后模态由 `windowPickOverlay != nil` 表达，这个旗子只护前置段。
     private var windowCaptureInFlight = false
+    /// 区域截图在权限预检 await 期间的同步段占坑标记
+    private var regionPermissionCheckInFlight = false
+    /// 占坑序号：每发起一次区域截图 +1，用于「只放自己那一次」的释放守卫
+    private var regionPermissionClaim = 0
+    /// 权限占坑的兜底释放时限。远大于正常探测耗时（`CGPreflightScreenCaptureAccess`
+    /// 命中时是同步的），只为「探测永久挂住」这一种故障兜底。
+    private static let regionPermissionClaimTimeout: TimeInterval = 15
     /// 窗口选择模式覆盖层。非 nil 即处于模态选择中（热键/菜单入口据此拒绝重入）。
     private var windowPickOverlay: WindowPickOverlay?
     /// 延迟截图的倒计时。非 nil 即倒计时中（此时不再接受第二次延迟请求）。
@@ -418,15 +430,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func startRegionCapture() {
-        // 权限预检改成 await（不再用信号量卡主线程）。整个流程挪进 Task：
-        // AppKit 的 action 本身跑在主 actor 上，所以这里显式 @MainActor，UI 操作照旧安全。
+        // 权限预检是 await；同步段先占坑，防两次快速热键都穿过检查。
+        guard !regionPermissionCheckInFlight, !windowCaptureInFlight else { return }
+        regionPermissionCheckInFlight = true
+        regionPermissionClaim += 1
+        let claim = regionPermissionClaim
         Task { @MainActor in
-            guard await checkScreenCapturePermission() else {
-                showPermissionAlert()
+            defer { self.releaseRegionPermissionClaim(claim) }
+            guard await self.checkScreenCapturePermission() else {
+                self.showPermissionAlert()
                 return
             }
-            beginRegionCapture()
+            self.beginRegionCapture()
         }
+        // 看门狗：`canQueryShareableContent` 的 3 秒超时是**假**的 —— withTaskGroup 会等
+        // 那个不响应取消的子任务（见该函数注释），探测真挂住时上面的 defer 永远不会跑，
+        // 占坑标志就永久停在 true，区域截图热键从此彻底失效、直到重启。
+        // 这里给一条与探测结果无关的兜底释放：只放占坑，不碰任何进行中的流程。
+        // 期间若真有第二次请求溜进来，`beginRegionCapture` 的 captureGeneration
+        // 会把先发起的那次整条作废，不会叠出两个覆盖层。
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.regionPermissionClaimTimeout) {
+            [weak self] in
+            self?.releaseRegionPermissionClaim(claim)
+        }
+    }
+
+    /// 释放某一次区域截图权限占坑。**只放自己那一次** —— 序号对不上说明占坑早已
+    /// 被更晚的一次请求接管，放了会连新请求的防重入一起放掉。
+    private func releaseRegionPermissionClaim(_ claim: Int) {
+        guard regionPermissionClaim == claim else { return }
+        regionPermissionCheckInFlight = false
     }
 
     /// 权限通过之后的实际流程（从 `startRegionCapture` 拆出来，便于 async 化）
@@ -472,8 +505,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // 等待这 0.06 秒期间又发起了一次截图 → 这次已经过时，直接不做
         guard generation == captureGeneration else { return }
 
-        let window = RegionSelectionWindow { [weak self] capture in
+        // 弱引用盒：完成回调只收自己那一次覆盖层，既不循环持有覆盖层，也不清新会话覆盖层
+        let box = WeakRegionSelectionBox()
+        let window = RegionSelectionWindow { [weak self, box] capture in
             guard let self = self else { return }
+            let owner = box.value
+            // 只允许当前仍持有引用的那一次覆盖层改自己的所有权
+            guard self.regionSelectionWindow === owner else {
+                owner?.hideOverlays()
+                return
+            }
 
             guard let capture = capture, capture.anchorRect != nil else {
                 // 取消或失败：收掉覆盖层
@@ -488,6 +529,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.recordHistory(capture)
             self.openAnnotationWindow(with: capture)
         }
+        box.value = window
         regionSelectionWindow = window
 
         Task { @MainActor in
@@ -561,10 +603,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let overlay = WindowPickOverlay { [weak self] windowID in
             guard let self else { return }
             self.windowPickOverlay = nil
-            self.windowCaptureInFlight = false
-            guard let windowID else { return }   // Esc / 右键 / 点桌面空白 = 取消
+            // 抓图是异步的：在抓图完成前保持 inFlight，防止抓图途中再次发起截图
+            guard let windowID else {
+                self.windowCaptureInFlight = false
+                return
+            }
 
             Task { @MainActor in
+                defer { self.windowCaptureInFlight = false }
                 do {
                     let capture = try await ScreenCapture.captureWindow(windowID: windowID)
                     self.recordHistory(capture)
@@ -624,6 +670,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// 不再自己读 `backingScaleFactor`：那是"显示侧用屏幕倍率、裁剪侧用反推"的双轨制，
     /// 两者一旦不符（跨屏 / 降级 1x），画布会与选区错位，而这个错位只在真机上才看得见。
     private func openAnnotationWindow(with capture: CapturedImage) {
+        // 所有入口（区域、窗口、截图历史、迟到回调）统一守住旧会话所有权：
+        // 有未送出内容先确认，确认后先关旧窗再开新窗，不直接覆盖引用留下孤儿窗。
+        if let existing = annotationWindow {
+            guard existing.confirmDiscardIfNeeded() else {
+                // 区域截图若因用户取消而放弃开新窗，也要收掉刚冻结的新覆盖层
+                if capture.anchorRect != nil {
+                    regionSelectionWindow?.hideOverlays()
+                    regionSelectionWindow = nil
+                }
+                return
+            }
+            existing.close()
+            if annotationWindow === existing { annotationWindow = nil }
+        }
+
+        // 本标注窗只拥有「创建它这一刻」的那组区域覆盖层；之后即使引用被新会话替换，
+        // 旧窗关闭时也不会误收新会话的冻结背景。
+        let owningSelection = capture.anchorRect != nil ? regionSelectionWindow : nil
         let nsImage = NSImage(cgImage: capture.image, size: capture.logicalSize)
 
         // 把**像素**尺寸显式传下去：导出分辨率必须锚在源截图上，
@@ -639,11 +703,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         //
         // 覆盖层的所有权在 regionSelectionWindow 手上，标注窗口只负责通知 ——
         // 这一句只对"区域截图"那条路有意义（窗口截图没有覆盖层）。
-        window.onClose = { [weak self] in
+        window.onClose = { [weak self, weak window] in
             guard let self else { return }
-            self.annotationWindow = nil
-            if capture.anchorRect != nil {
-                self.regionSelectionWindow?.hideOverlays()
+            if let window, self.annotationWindow === window {
+                self.annotationWindow = nil
+            }
+            if let owningSelection, self.regionSelectionWindow === owningSelection {
+                owningSelection.hideOverlays()
                 self.regionSelectionWindow = nil
             }
         }

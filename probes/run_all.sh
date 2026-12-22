@@ -239,6 +239,17 @@ run_probe fingerprint_probe       "${ALL_SOURCES[@]}"
 #      它是 O12 动结构（把 undoStack/redoStack 搬进 AnnotationDocument）之前的护栏。
 run_probe undo_pairing_probe      "${ALL_SOURCES[@]}"
 
+# 2026-12-22 深度评审修复批次回归：
+#   inplace_alignment_probe     —— 工具栏撑宽/右缘左移时，画布屏幕坐标必须仍等于选区坐标
+#   export_trust_probe          —— 放大镜不穿透打码、OCR 输入含打码、指纹覆盖水印/alpha、Enter 复制补全文件 URL
+#   history_transaction_probe   —— 历史索引写失败回滚且保留旧文件；恢复后正常淘汰
+#   attachment_consistency_probe —— 旋转/缩放/文字/撤销重做后附着贴合；箭头自变换解附着；自由笔旋转手柄
+run_probe inplace_alignment_probe "${ALL_SOURCES[@]}"
+run_probe export_trust_probe      "${ALL_SOURCES[@]}"
+run_probe history_transaction_probe Sources/History/CaptureHistory.swift \
+                                 Sources/Export/ImageEncode.swift
+run_probe attachment_consistency_probe "${ALL_SOURCES[@]}"
+
 # 权限探针**不默认跑** —— 它必须真的发一次抓屏请求，而那会让探针二进制被登记进
 # 「系统设置 → 隐私与安全性 → 屏幕录制」。探针每次都编译到新的临时路径，于是跑一次
 # 就多一条垃圾记录；这类按路径识别的裸可执行文件 `tccutil reset` 清不掉，只能手删。

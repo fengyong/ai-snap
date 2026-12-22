@@ -46,18 +46,20 @@ extension AnnotationView {
                 redoStack.append(.move(colorKey: colorKey, delta: delta, detached: detached))
             }
 
-        case .rotate(let colorKey, let angle):
+        case .rotate(let colorKey, let angle, let detached):
             if let obj = objects[colorKey] {
                 obj.rotate(by: -angle)
+                restoreDetachedAttachments(detached)
                 updateAttachedArrows(forParent: colorKey)
-                redoStack.append(.rotate(colorKey: colorKey, angle: angle))
+                redoStack.append(.rotate(colorKey: colorKey, angle: angle, detached: detached))
             }
 
-        case .scale(let colorKey, let factor):
+        case .scale(let colorKey, let factor, let detached):
             if let obj = objects[colorKey] {
                 obj.scale(by: 1.0 / factor)
+                restoreDetachedAttachments(detached)
                 updateAttachedArrows(forParent: colorKey)
-                redoStack.append(.scale(colorKey: colorKey, factor: factor))
+                redoStack.append(.scale(colorKey: colorKey, factor: factor, detached: detached))
             }
 
         case .resize(let colorKey, let oldSize, let newSize,
@@ -77,6 +79,7 @@ extension AnnotationView {
             if let shape = objects[colorKey] as? TextShape {
                 let current = shape.text
                 shape.text = previous
+                updateAttachedArrows(forParent: colorKey)
                 redoStack.append(.editText(colorKey: colorKey, previous: current))
             }
 
@@ -99,6 +102,7 @@ extension AnnotationView {
         renumberStepBadges()
         refreshDebugView()
         needsDisplay = true
+        onContentSnapshotChanged?()
     }
 
     func performRedo() {
@@ -136,18 +140,26 @@ extension AnnotationView {
                 undoStack.append(.move(colorKey: colorKey, delta: delta, detached: detached))
             }
 
-        case .rotate(let colorKey, let angle):
+        case .rotate(let colorKey, let angle, let detached):
             if let obj = objects[colorKey] {
                 obj.rotate(by: angle)
+                if detached != nil, let arrow = obj as? Arrow {
+                    arrow.startAttachment = nil
+                    arrow.endAttachment = nil
+                }
                 updateAttachedArrows(forParent: colorKey)
-                undoStack.append(.rotate(colorKey: colorKey, angle: angle))
+                undoStack.append(.rotate(colorKey: colorKey, angle: angle, detached: detached))
             }
 
-        case .scale(let colorKey, let factor):
+        case .scale(let colorKey, let factor, let detached):
             if let obj = objects[colorKey] {
                 obj.scale(by: factor)
+                if detached != nil, let arrow = obj as? Arrow {
+                    arrow.startAttachment = nil
+                    arrow.endAttachment = nil
+                }
                 updateAttachedArrows(forParent: colorKey)
-                undoStack.append(.scale(colorKey: colorKey, factor: factor))
+                undoStack.append(.scale(colorKey: colorKey, factor: factor, detached: detached))
             }
 
         case .resize(let colorKey, let oldSize, let newSize,
@@ -166,6 +178,7 @@ extension AnnotationView {
             if let shape = objects[colorKey] as? TextShape {
                 let current = shape.text
                 shape.text = previous
+                updateAttachedArrows(forParent: colorKey)
                 undoStack.append(.editText(colorKey: colorKey, previous: current))
             }
 
@@ -184,5 +197,6 @@ extension AnnotationView {
         renumberStepBadges()
         refreshDebugView()
         needsDisplay = true
+        onContentSnapshotChanged?()
     }
 }

@@ -134,19 +134,31 @@ final class CaptureHistory {
             }
 
             self.lock.lock()
+            let previousSnapshot = self.index
             self.index.insert(entry, at: 0)
             var overflow: [Entry] = []
             if self.index.count > Self.maximumEntries {
                 overflow = Array(self.index[Self.maximumEntries...])
                 self.index = Array(self.index.prefix(Self.maximumEntries))
             }
+            let committedSnapshot = self.index
             self.lock.unlock()
+
+            // 事务顺序：先原子提交新索引，索引成功后才淘汰旧文件并回调成功。
+            // 若索引写失败：回滚内存索引、清掉未入索引的新 PNG、保留全部旧 PNG，并上报失败。
+            guard self.saveIndex(committedSnapshot) else {
+                self.lock.lock()
+                self.index = previousSnapshot
+                self.lock.unlock()
+                try? manager.removeItem(at: url)
+                Self.reportFailure(onFailure, why: "写入历史索引失败，原有历史已保留")
+                return
+            }
 
             for old in overflow {
                 try? manager.removeItem(
                     at: self.directory.appendingPathComponent(old.fileName))
             }
-            self.saveIndex()
 
             if let completion = completion {
                 DispatchQueue.main.async(execute: completion)
@@ -238,7 +250,7 @@ final class CaptureHistory {
               let decoded = try? JSONDecoder().decode([Entry].self, from: data) else {
             return
         }
-        // 丢掉"索引里有、文件却不在"的条目
+        // 丢掉"索引里有、文件却不在"的条目，并把自愈后的索引写回磁盘
         let existing = decoded.filter {
             FileManager.default.fileExists(
                 atPath: directory.appendingPathComponent($0.fileName).path)
@@ -246,14 +258,24 @@ final class CaptureHistory {
         lock.lock()
         index = existing
         lock.unlock()
+        if existing.count != decoded.count {
+            _ = saveIndex(existing)
+        }
     }
 
-    private func saveIndex() {
-        let snapshot = entries()
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+    @discardableResult
+    private func saveIndex(_ snapshot: [Entry]? = nil) -> Bool {
+        let list = snapshot ?? entries()
+        guard let data = try? JSONEncoder().encode(list) else { return false }
         let url = directory.appendingPathComponent("index.json")
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            NSLog("[AISnap] 写入历史索引失败：%@", error.localizedDescription)
+            return false
+        }
     }
 
     /// 失败统一出口：日志 + 回主队列通知调用方

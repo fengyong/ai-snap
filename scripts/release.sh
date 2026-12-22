@@ -1,38 +1,30 @@
 #!/bin/bash
 #
-# 一键发版：版本号 → 构建 → GitHub Release → 更新清单 → 提交推送。
+# 一键发版：回归 → 版本号 → 构建 → 草稿 GitHub Release（含 SHA256）→ 发布 Release → 最后更新清单。
 #
-# ## 为什么需要它
+# 为什么按「先发布 Release，最后推 latest.json」的顺序：
+#  · downloadURL 指向 `releases/latest/download/AISnap.dmg`，只有 Release 正式发布后它才切到新 DMG。
+#  · 若先推 latest.json 再建 Release，中途失败会让应用看到新版本号、下载到的却仍是旧 DMG（坏方向）。
+#  · 反过来先发 Release、最后推清单，最坏情况只是新包已可下载而检查更新晚几分钟提示（安全方向）。
+#  · 远端草稿已存在或已发布时重跑同版本会自动续跑对应阶段，而不是卡死在「版本号已相同」。
 #
-# 本项目的「发版」要同时动四个地方，**漏掉任何一处都不会有任何报错**，
-# 只会在用户那边表现为"检查更新永远说已是最新"或"下载到的还是旧包"：
+# 用法：
+#   ./scripts/release.sh 0.2.0                       完整发版（先跑探针，含装到本机）
+#   ./scripts/release.sh 0.2.0 --dry-run             只做前置检查，不改文件、不跑探针、秒级退出
+#   ./scripts/release.sh 0.2.0 --notes "说明"        自定义 release 说明
+#   ./scripts/release.sh 0.2.0 --no-install          不装到本机
+#   ./scripts/release.sh 0.2.0 --skip-probes         跳过本地探针（CI 已跑过时使用）
+#   ./scripts/release.sh 0.2.0 --no-push             只到本地提交为止（不建远端 release）
 #
-#   1. `build.sh` 的 `VERSION`
-#   2. `UpdateChecker.swift` 的 `AppInfo.bundledFallbackVersion`
-#      （build.sh 会校验两者一致，不一致直接构建失败）
-#   3. `latest.json` 的 `version` —— **应用读的就是它**，忘了改等于没发新版
-#   4. GitHub Release 的 tag 与附件 —— 清单里的 downloadURL 指向
-#      `releases/latest/download/AISnap.dmg`，没有对应的 release 就是 404
-#
-# 这个脚本按固定顺序把这四处一起改掉，并在每一步之后校验结果。
-#
-# ## 用法
-#
-#   ./scripts/release.sh 0.1.1                  完整发版（含装到本机）
-#   ./scripts/release.sh 0.1.1 --dry-run        只做检查与打印，不改任何东西
-#   ./scripts/release.sh 0.1.1 --notes "说明"   自定义 release 说明
-#   ./scripts/release.sh 0.1.1 --no-install     不装到本机
-#   ./scripts/release.sh 0.1.1 --no-push        只到本地提交为止
-#
-# 发版身份：只以仓库所有者 fengyong 的 gh 凭据执行（脚本自动从 keyring 取其
-# token，不依赖 gh 的全局激活账号；keyring 里没有 fengyong 凭据时会明确报错）。
+# `--dry-run` **不跑探针**：退出点之后的构建与发布一步都不会走到，跑一遍 165 秒的探针
+# 也预演不到任何顺序逻辑。要单独跑回归就直接用 ./probes/run_all.sh。
 #
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-REPO_ROOT="$PWD"
 DMG_NAME="AISnap.dmg"
+CHECKSUM_NAME="SHA256SUMS.txt"
 MANIFEST="latest.json"
 BUILD_SCRIPT="build.sh"
 VERSION_FILE="Sources/Update/UpdateChecker.swift"
@@ -40,6 +32,7 @@ VERSION_FILE="Sources/Update/UpdateChecker.swift"
 DO_INSTALL=1
 DO_PUSH=1
 DRY_RUN=0
+SKIP_PROBES=0
 NOTES=""
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
@@ -54,19 +47,20 @@ while [ $# -gt 0 ]; do
     --dry-run)    DRY_RUN=1 ;;
     --no-install) DO_INSTALL=0 ;;
     --no-push)    DO_PUSH=0 ;;
+    --skip-probes) SKIP_PROBES=1 ;;
     --notes)      shift; NOTES="${1:-}" ;;
     -h|--help)    sed -n '2,30p' "$0"; exit 0 ;;
-    -*)           die "未知参数：$1（可用：--dry-run / --no-install / --no-push / --notes）" ;;
+    -*)           die "未知参数：$1（可用：--dry-run / --no-install / --no-push / --skip-probes / --notes）" ;;
     *)            NEW_VERSION="$1" ;;
   esac
   shift
 done
 
-[ -n "$NEW_VERSION" ] || die "必须给出版本号，例如：./scripts/release.sh 0.1.1"
+[ -n "$NEW_VERSION" ] || die "必须给出版本号，例如：./scripts/release.sh 0.2.0"
 [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "版本号格式应为 X.Y.Z（收到「${NEW_VERSION}」）"
 
-# ── 1. 读现状 ──────────────────────────────────────────────────────────
+# ── 1. 读现状与前置检查 ─────────────────────────────────────────────────
 
 step "读取当前版本"
 
@@ -79,7 +73,7 @@ read_code_version() {
 }
 read_manifest_version() {
   [ -f "$MANIFEST" ] || { echo ""; return; }
-  python3 -c "import json,sys;print(json.load(open('$MANIFEST')).get('version',''))" 2>/dev/null || echo ""
+  python3 -c "import json;print(json.load(open('$MANIFEST')).get('version',''))" 2>/dev/null || echo ""
 }
 
 BUILD_VERSION="$(read_build_version)"
@@ -89,103 +83,127 @@ MANIFEST_VERSION="$(read_manifest_version)"
 info "build.sh VERSION              = $BUILD_VERSION"
 info "bundledFallbackVersion        = $CODE_VERSION"
 info "latest.json version           = ${MANIFEST_VERSION:-（无清单）}"
-info "新版本                        = $NEW_VERSION"
+info "目标版本                      = $NEW_VERSION"
 
-[ "$BUILD_VERSION" = "$CODE_VERSION" ] || die "发版前两个版本号就已经不一致，先修好再来"
-[ "$BUILD_VERSION" != "$NEW_VERSION" ] || die "新版本号与当前相同（${NEW_VERSION}），没有东西可发"
+[ "$BUILD_VERSION" = "$CODE_VERSION" ] || die "build.sh 与代码兜底版本不一致，先修好再来"
 
-# 版本必须**递增**：应用是用 AppVersion 比大小的，降级会让所有人都收不到更新
-if ! python3 - "$BUILD_VERSION" "$NEW_VERSION" <<'PY'
+# 支持上次在「版本号已改并提交」之后中断的续跑（BUILD_VERSION == NEW_VERSION）；
+# 但不允许拿比当前更小的版本号降级发布。
+python3 - "$BUILD_VERSION" "$NEW_VERSION" <<'PY' \
+  || die "$NEW_VERSION 小于当前版本 $BUILD_VERSION（只允许递增或续跑同一版本）"
 import sys
 def parse(v): return [int(x) for x in v.split('.')]
-sys.exit(0 if parse(sys.argv[2]) > parse(sys.argv[1]) else 1)
+sys.exit(0 if parse(sys.argv[2]) >= parse(sys.argv[1]) else 1)
 PY
-then
-  die "$NEW_VERSION 不大于当前版本 ${BUILD_VERSION}（必须递增，否则更新检查判不出来）"
-fi
 
-# 只检查**本脚本会改的那几个文件**是否干净。工作区其它地方的改动无所谓：
-# 提交时是逐个 git add 明确路径的，不会把它们扫进来。
 TOUCHED=("$BUILD_SCRIPT" "$VERSION_FILE" "$MANIFEST")
-git ls-files --error-unmatch "$DMG_NAME" >/dev/null 2>&1 && TOUCHED+=("$DMG_NAME")
 DIRTY="$(git status --porcelain -- "${TOUCHED[@]}")"
 if [ "$DRY_RUN" != "1" ] && [ -n "$DIRTY" ]; then
-  printf '\033[1;31m❌ 发版要改的文件有未提交改动，先提交或 stash：\033[0m\n%s\n' "$DIRTY" >&2
+  printf '\033[1;31m❌ 发版涉及的文件有未提交改动，先提交或恢复：\033[0m\n%s\n' "$DIRTY" >&2
   exit 1
 fi
 
 step "检查前置条件"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-info "分支：$BRANCH"
 [ "$BRANCH" = "master" ] || die "只在 master 上发版（当前：${BRANCH}）"
-command -v gh >/dev/null || die "找不到 gh（GitHub CLI）"
+info "分支：master"
+
 if [ "$DO_PUSH" = "1" ]; then
-  # gh 的活动账号是**全局**的（可能停在别的账号上）。本仓库只以仓库所有者
-  # fengyong 的身份发版：从 keyring 直接取 fengyong 的 token 喂给 GH_TOKEN
-  # （gh 会优先用它），不碰全局激活状态 —— 这样发版产生的 release / push
-  # 事件就不会把其他账号与本仓库重新关联起来。
+  command -v gh >/dev/null || die "找不到 gh（GitHub CLI）"
   FENG_TOKEN="$(gh auth token -u fengyong 2>/dev/null || true)"
   [ -n "$FENG_TOKEN" ] \
     || die "keyring 里没有 fengyong 的 gh 凭据：跑一次 gh auth login 并登录 fengyong"
   export GH_TOKEN="$FENG_TOKEN"
   GH_USER="$(gh api user --jq .login 2>/dev/null || echo '?')"
-  [ "$GH_USER" = "fengyong" ] \
-    || die "gh 实际身份是 $GH_USER，不是仓库所有者 fengyong（token 配置异常，中止发版）"
+  [ "$GH_USER" = "fengyong" ] || die "gh 实际身份是 $GH_USER，不是 fengyong"
   info "gh 发版身份：$GH_USER"
-fi
-git rev-parse "v$NEW_VERSION" >/dev/null 2>&1 && die "tag v$NEW_VERSION 已存在"
-info "tag v$NEW_VERSION 可用"
 
-# 公证预检（实际公证在 build.sh 里做；这里提前把"这次发出去的包是什么身份"
-# 说清楚，别等用户下载被 Gatekeeper 拦了才知道）。**不阻断**本地发版。
+  # 远端同名 release 只有「**已正式发布**且清单已是该版本」才真的没东西可发。
+  # 草稿（isDraft=true）一律续传：上次可能停在上传附件或核对那一步，重跑就该接着走完。
+  REMOTE_STATE="$(gh release view "v$NEW_VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo missing)"
+  if [ "$REMOTE_STATE" = "false" ] && [ "$MANIFEST_VERSION" = "$NEW_VERSION" ]; then
+    die "v$NEW_VERSION 已正式发布且 latest.json 已是该版本，没有需要发版的内容"
+  fi
+  info "远端 release 状态：$REMOTE_STATE"
+fi
+
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "Developer ID Application"; then
   if xcrun notarytool history --keychain-profile "${NOTARY_PROFILE:-AC_NOTARY}" >/dev/null 2>&1; then
     info "公证凭据就绪（${NOTARY_PROFILE:-AC_NOTARY}）—— 构建将产出 Notarized Developer ID 包"
   else
     info "⚠️  有 Developer ID 证书但没有公证凭据「${NOTARY_PROFILE:-AC_NOTARY}」，本次发版不会公证。"
-    info "    未公证的 DMG 发给用户会被 Gatekeeper 拦（左键打开都过不去）。"
-    info "    配置：xcrun notarytool store-credentials ${NOTARY_PROFILE:-AC_NOTARY} --apple-id <AppleID> --team-id <TeamID> --password <App专用密码>"
   fi
 else
-  info "未检测到 Developer ID 证书 —— 本次产出自签名/ad-hoc 包，仅适合本机或互信小范围使用"
+  info "未检测到 Developer ID 证书 —— 本次产出自签名/ad-hoc 包，仅适合本机或受控内测分发"
 fi
 
+# dry-run：只做前置检查，不改文件、不跑测试、秒级退出。
+# 退出点必须在**探针之前**：exit 0 之后的版本号改写、构建、Draft 上传、正式发布、
+# 清单推送本来就一步都不会走到，所以把退出点挪到探针之后并不能「预演顺序与续跑逻辑」，
+# 只会把每次 dry-run 变成强制跑一遍 165 秒的探针。要单独跑回归就直接用 ./probes/run_all.sh。
 if [ "$DRY_RUN" = "1" ]; then
-  step "dry-run：以上检查都通过，未改动任何文件"
-  info "将执行：改 $BUILD_SCRIPT / $VERSION_FILE / $MANIFEST → 构建 → 提交 → push → gh release create"
+  step "dry-run：以上前置检查通过，未改动任何文件、未触碰远端、未跑探针"
+  info "将执行：跑探针 → 改版本号并构建 → 草稿 Release + $CHECKSUM_NAME → 核对附件 → 正式发布 → 最后推 $MANIFEST"
   exit 0
 fi
 
-# ── 2. 改版本号（三处）────────────────────────────────────────────────
+# ── 2. 先跑回归（在改动任何版本文件之前，失败不留下脏版本号）────────────
 
-step "把版本号改成 $NEW_VERSION"
-python3 - "$BUILD_SCRIPT" "$VERSION_FILE" "$MANIFEST" "$NEW_VERSION" <<'PY'
-import json, re, sys
-build_sh, version_file, manifest, new = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+if [ "$SKIP_PROBES" != "1" ]; then
+  step "运行离屏回归探针"
+  ./probes/run_all.sh
+else
+  info "已按 --skip-probes 跳过本地探针"
+fi
 
+# ── 3. 准备发版说明与下一版清单（清单最后才写入仓库并推送）──────────────
+
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/aisnap-release.XXXXXX")"
+MOUNT=""
+cleanup() {
+  [ -n "$MOUNT" ] && hdiutil detach "$MOUNT" -quiet 2>/dev/null || true
+  rm -rf "$WORK_TMP"
+}
+trap cleanup EXIT
+NEXT_MANIFEST="$WORK_TMP/latest.json"
+
+if [ -z "$NOTES" ]; then
+  PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+  if [ -n "$PREV_TAG" ]; then
+    NOTES="$(git log --oneline "$PREV_TAG"..HEAD | sed 's/^[0-9a-f]* //' | head -20 || true)"
+  fi
+fi
+[ -n "$NOTES" ] || NOTES="AISnap $NEW_VERSION"
+
+python3 - "$MANIFEST" "$NEXT_MANIFEST" "$NEW_VERSION" "$NOTES" <<'PY'
+import json, sys
+src, dst, version, notes = sys.argv[1:5]
+try:
+    data = json.load(open(src))
+except Exception:
+    data = {"downloadURL": "https://github.com/fengyong/ai-snap/releases/latest/download/AISnap.dmg"}
+data["version"] = version
+data["notes"] = notes
+with open(dst, "w") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+PY
+
+# ── 4. 改代码内版本号并构建 ─────────────────────────────────────────────
+
+step "同步 build.sh 与 UpdateChecker.swift 版本号"
+python3 - "$BUILD_SCRIPT" "$VERSION_FILE" "$NEW_VERSION" <<'PY'
+import re, sys
+build_sh, version_file, new = sys.argv[1:4]
 p = open(build_sh).read()
 p2 = re.sub(r'^VERSION="[^"]+"', f'VERSION="{new}"', p, count=1, flags=re.M)
-assert p2 != p, 'build.sh 的 VERSION 没被替换'
+assert p2 != p or f'VERSION="{new}"' in p, 'build.sh 版本替换失败'
 open(build_sh, 'w').write(p2)
-
 p = open(version_file).read()
 p2 = re.sub(r'(bundledFallbackVersion\s*=\s*")[^"]+(")', rf'\g<1>{new}\g<2>', p, count=1)
-assert p2 != p, 'bundledFallbackVersion 没被替换'
+assert p2 != p or new in p2, 'bundledFallbackVersion 替换失败'
 open(version_file, 'w').write(p2)
-
-try:
-    data = json.load(open(manifest))
-except Exception:
-    data = {"downloadURL": "", "notes": ""}
-data['version'] = new
-json.dump(data, open(manifest, 'w'), ensure_ascii=False, indent=2)
-open(manifest, 'a').write('\n')
 PY
-info "build.sh            → $NEW_VERSION"
-info "UpdateChecker.swift → $NEW_VERSION"
-info "latest.json         → $NEW_VERSION"
-
-# ── 3. 构建（build.sh 自己会再校验一次两处版本一致）─────────────────────
 
 step "构建"
 if [ "$DO_INSTALL" = "1" ]; then
@@ -195,78 +213,74 @@ else
 fi
 
 [ -f "$DMG_NAME" ] || die "构建结束但没有 $DMG_NAME"
-info "DMG：$(du -h "$DMG_NAME" | cut -f1)"
+shasum -a 256 "$DMG_NAME" > "$WORK_TMP/$CHECKSUM_NAME"
+info "SHA256: $(awk '{print $1}' "$WORK_TMP/$CHECKSUM_NAME")"
 
-# 校验打进包里的版本确实是新版本（构建脚本读的就是 build.sh 的 VERSION，这里复核一遍）
-MOUNT="$(hdiutil attach "$DMG_NAME" -nobrowse -readonly | grep -oE '/Volumes/.*' | head -1)"
-trap '[ -n "${MOUNT:-}" ] && hdiutil detach "$MOUNT" -quiet 2>/dev/null || true' EXIT
+# 校验 DMG 内包版本与 Gatekeeper
+ATTACH_OUT="$(hdiutil attach "$DMG_NAME" -nobrowse -readonly)"
+MOUNT="$(echo "$ATTACH_OUT" | grep -oE '/Volumes/.*' | head -1)"
+[ -n "$MOUNT" ] && [ -d "$MOUNT/AISnap.app" ] || die "挂载 DMG 失败"
 APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$MOUNT/AISnap.app/Contents/Info.plist")"
 [ "$APP_VERSION" = "$NEW_VERSION" ] || die "包内版本是 ${APP_VERSION}，不是 $NEW_VERSION"
-APP_BUILD="$(plutil -extract CFBundleVersion raw "$MOUNT/AISnap.app/Contents/Info.plist")"
-info "包内版本：$APP_VERSION / $APP_BUILD"
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "Developer ID Application"; then
-  # 有 Developer ID 时，成品必须是公证过的：不过就是公证段没生效，
-  # 在这里拦下比发出去被用户 Gatekeeper 拦好得多。
-  if spctl -a -vv -t exec "$MOUNT/AISnap.app" 2>&1 | grep -q "accepted"; then
-    info "Gatekeeper 接受包内应用（Notarized Developer ID）"
-  else
-    hdiutil detach "$MOUNT" -quiet 2>/dev/null || true
-    die "包内应用未通过 Gatekeeper —— 公证/staple 未生效，检查 build.sh 公证段日志"
-  fi
+  spctl -a -vv -t exec "$MOUNT/AISnap.app" 2>&1 | grep -q "accepted" \
+    || die "包内应用未通过 Gatekeeper —— 检查公证/staple 日志"
 fi
 hdiutil detach "$MOUNT" -quiet
 MOUNT=""
 
-# ── 4. 提交（代码 + 清单 + DMG 一起，保证 tag 指向的内容自洽）────────────
+# ── 5. 提交代码版本号（不含 latest.json）并推 master ─────────────────────
 
-step "提交并推送"
-git add "$BUILD_SCRIPT" "$VERSION_FILE" "$MANIFEST"
-# DMG 只有本来就被跟踪时才一起提交；没跟踪就只作为 release 附件（不进 git 历史）
-if git ls-files --error-unmatch "$DMG_NAME" >/dev/null 2>&1; then
-  git add "$DMG_NAME"
-  info "已暂存 ${DMG_NAME}（仓库本来就在跟踪它）"
-else
-  info "$DMG_NAME 未被跟踪，只作为 release 附件"
+step "提交并推送代码版本号"
+git add "$BUILD_SCRIPT" "$VERSION_FILE"
+if ! git diff --cached --quiet; then
+  git commit -m "release: $NEW_VERSION 版本号"
 fi
 
-[ -z "$NOTES" ] && NOTES="$(git log --oneline "$(git describe --tags --abbrev=0 2>/dev/null || echo HEAD~1)"..HEAD 2>/dev/null | sed 's/^[0-9a-f]* //' | head -20 || true)"
-[ -n "$NOTES" ] || NOTES="AISnap $NEW_VERSION"
-
-git commit -F - <<EOF
-release: $NEW_VERSION
-
-版本号三处同步（build.sh / UpdateChecker.swift / latest.json），
-并重新打包 DMG。发版说明：
-
-$NOTES
-EOF
-
-if [ "$DO_PUSH" = "1" ]; then
-  git push origin master
-else
-  info "--no-push：已本地提交，未推送"
+if [ "$DO_PUSH" != "1" ]; then
+  cp "$NEXT_MANIFEST" "$MANIFEST"
+  git add "$MANIFEST"
+  git diff --cached --quiet || git commit -m "release: $NEW_VERSION 更新清单（本地）"
+  info "--no-push：已提交到本地，未推送、未创建远端 release"
+  exit 0
 fi
 
-# ── 5. 建 release（tag 落在刚推的那个提交上）──────────────────────────
+git push origin master
 
-step "创建 GitHub Release v$NEW_VERSION"
-if [ "$DO_PUSH" = "1" ]; then
-  gh release create "v$NEW_VERSION" "$DMG_NAME" \
-    --title "AISnap $NEW_VERSION" \
-    --notes "$NOTES"
+# ── 6. Draft Release → 上传并核对附件 → 正式发布 → 最后切 latest.json ────
+
+TAG="v$NEW_VERSION"
+STATE="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)"
+if [ "$STATE" = "missing" ]; then
+  step "创建草稿 Release $TAG"
+  gh release create "$TAG" "$DMG_NAME" "$WORK_TMP/$CHECKSUM_NAME" \
+    --draft --title "AISnap $NEW_VERSION" --notes "$NOTES"
+elif [ "$STATE" = "true" ]; then
+  step "续传草稿 Release $TAG 的附件"
+  gh release upload "$TAG" "$DMG_NAME" "$WORK_TMP/$CHECKSUM_NAME" --clobber
 else
-  info "--no-push：跳过（release 需要先把 tag 推上去）"
+  step "Release $TAG 已正式发布（续跑清单更新）"
 fi
 
-# ── 6. 收尾 ────────────────────────────────────────────────────────────
+step "核对远端附件"
+gh release view "$TAG" --json assets --jq '[.assets[].name]' | python3 -c '
+import json, sys
+names = json.load(sys.stdin)
+assert "AISnap.dmg" in names and "SHA256SUMS.txt" in names, f"缺少发布附件: {names}"
+print("   附件齐全：", ", ".join(names))
+'
 
-step "完成"
-SLUG="$(git remote get-url origin | sed -E 's#\.git$##; s#.*[:/]([^/]+/[^/]+)$#\1#')"
-printf '  版本     : %s\n' "$NEW_VERSION"
-printf '  Release  : https://github.com/%s/releases/tag/v%s\n' "$SLUG" "$NEW_VERSION"
-printf '  固定下载 : https://github.com/%s/releases/latest/download/%s\n' "$SLUG" "$DMG_NAME"
-printf '  清单     : %s（version=%s）\n' "$MANIFEST" "$(read_manifest_version)"
-cat <<'EOF'
+if [ "$STATE" != "false" ]; then
+  step "正式发布 Release $TAG"
+  gh release edit "$TAG" --draft=false --notes "$NOTES"
+fi
 
-下次发版前记得：应用只有在 latest.json 里的 version **大于**已装版本时才会提示更新。
-EOF
+step "更新并推送更新清单 latest.json"
+cp "$NEXT_MANIFEST" "$MANIFEST"
+git add "$MANIFEST"
+git diff --cached --quiet || git commit -m "release: $NEW_VERSION 更新清单"
+git push origin master
+
+printf '\n✅ 发版完成：%s\n' "$NEW_VERSION"
+printf '  Release : https://github.com/fengyong/ai-snap/releases/tag/%s\n' "$TAG"
+printf '  下载校验 : 使用 Release 附件里的 %s 执行 shasum -a 256 -c\n' "$CHECKSUM_NAME"

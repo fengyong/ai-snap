@@ -63,6 +63,7 @@ extension AnnotationView {
 
         if commit, !newText.isEmpty {
             shape.text = newText
+            updateAttachedArrows(forParent: key)
             // 创建态首编（originalText 为空）**不单独记 .editText**：
             // .add 的 undo/redo 以整个对象为粒度，而对象是引用类型 —— 撤销 .add
             // 摘除的就是这个已带上文字的实例，重做装回时文字自动跟着回来。
@@ -85,11 +86,13 @@ extension AnnotationView {
             selectedKey = nil
         } else {
             shape.text = originalText
+            updateAttachedArrows(forParent: key)
         }
 
         hitTestBuffer.redrawAll(objects: objects, zOrder: zOrder)
         refreshDebugView()
         needsDisplay = true
+        onContentSnapshotChanged?()
     }
 
     /// 是否正在编辑文字
