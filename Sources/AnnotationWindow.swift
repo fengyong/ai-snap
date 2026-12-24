@@ -85,12 +85,17 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 菜单若还挂着，target 就是悬挂指针。清掉之后：
         //  · 应用回到 .accessory（下面那行），菜单栏本来就不显示；
         //  · 下一个标注窗打开时 setupMainMenu 会重建整套菜单。
-        //  ⌘W 不受影响：它走 NSWindow 内建的 performClose 等价键，不依赖主菜单。
+        //  ⌘W 由 setupMainMenu 里的「关闭标注」菜单项承接（action 直接调 discardAndClose，
+        //  不靠 performClose——无边框窗上 performClose 只响一声不关窗）。
         NSApp.mainMenu = nil
 
+        if let sheet = attachedSheet {
+            endSheet(sheet)
+        }
         super.close()
         onClose?()
         onClose = nil
+        discardConfirmationOpen = false
 
         // 关掉标注窗就退回"纯菜单栏"形态。
         //
@@ -105,13 +110,13 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
 
     // MARK: - 放弃 / 关闭确认
 
-    /// 有未送出的标注时先确认一次。**返回 false 表示用户选择继续编辑。**
-    ///
-    /// 标题栏的 X、工具栏的「放弃」、以及 AppDelegate 在开新截图前关掉本窗，
-    /// 三条路都走这里 —— 否则"关掉就丢"这件事会在某一条路上被漏掉。
-    func confirmDiscardIfNeeded() -> Bool {
-        guard annotationView.hasUnsavedAnnotations else { return true }
+    /// 是否还有未送出的标注（供 AppDelegate 同步判断 ⌘Q 是否需要走确认）
+    var hasUnsavedContent: Bool { annotationView.hasUnsavedAnnotations }
 
+    /// 当前是否有一张「放弃确认」sheet 挂在窗口上（防重入，避免叠出多张确认框）。
+    private var discardConfirmationOpen = false
+
+    private func makeDiscardAlert() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "放弃这张截图？"
         alert.informativeText = "图上的标注还没有保存或复制，关闭会一起丢掉。"
@@ -119,32 +124,104 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 顺序即默认键：安全项在前，回车是"继续编辑"；丢弃必须明确点一下。
         alert.addButton(withTitle: "继续编辑")
         alert.addButton(withTitle: "放弃修改")
+        return alert
+    }
+
+    /// 无标注（或已送出）时同步返回 true；有标注的离屏场景走兜底模态框。
+    ///
+    /// **可见窗口上的交互入口请一律用 `confirmDiscardIfNeededAsync`**：
+    /// `NSAlert.runModal()` 会把弹窗层级压到 `.modalPanel`(8)，而就地标注窗是
+    /// `.statusBar + 2`(27)——确认框会被整个盖在画布后面，模态循环还不让点画布，
+    /// 表现为"点了放弃没反应、界面锁死"。sheet 跟随父窗口层级，绝不会掉到后面。
+    func confirmDiscardIfNeeded() -> Bool {
+        guard annotationView.hasUnsavedAnnotations else { return true }
+        let alert = makeDiscardAlert()
+        alert.window.level = NSWindow.Level(rawValue: max(level.rawValue + 1, NSWindow.Level.popUpMenu.rawValue))
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    /// 标题栏的关闭按钮（⌘W 同理）走这里。
-    ///
-    /// 之前没有实现它 —— 于是点 X 会**静默丢掉**整张图的标注，连一句提示都没有。
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        confirmDiscardIfNeeded()
+    /// 异步确认「是否放弃未送出内容」：窗口可见时用 sheet（不挡画布、不被遮挡）。
+    /// 没东西可丢时**同步回调** `true`（「放弃」空画布仍立即关窗）。
+    func confirmDiscardIfNeededAsync(_ completion: @escaping (Bool) -> Void) {
+        guard annotationView.hasUnsavedAnnotations else {
+            completion(true)
+            return
+        }
+        guard isVisible else {
+            completion(confirmDiscardIfNeeded())
+            return
+        }
+        guard !discardConfirmationOpen else {
+            completion(false)
+            return
+        }
+        discardConfirmationOpen = true
+        let alert = makeDiscardAlert()
+        NSApp.activate(ignoringOtherApps: true)
+        alert.beginSheetModal(for: self) { [weak self] response in
+            self?.discardConfirmationOpen = false
+            completion(response == .alertSecondButtonReturn)
+        }
     }
 
-    /// 工具栏「放弃」按钮：放弃这张截图并关窗。
+    /// 把键盘焦点交回画布（开窗、结束水印输入、点画布后都要保证快捷键在画布上生效）。
+    func focusCanvas() {
+        makeFirstResponder(annotationView)
+    }
+
+    private var aboveAppsLevelSuspended = false
+
+    /// 应用退到后台时：就地标注窗（默认 level 27）退回普通窗口层级，
+    /// 配合冻结背景层撤下，用户切到别的应用后不再被盖在屏幕最上面。
+    func suspendAboveOtherApps() {
+        guard anchoredRect != nil, !aboveAppsLevelSuspended else { return }
+        aboveAppsLevelSuspended = true
+        level = .normal
+    }
+
+    func restoreAboveOtherApps() {
+        guard aboveAppsLevelSuspended else { return }
+        aboveAppsLevelSuspended = false
+        if anchoredRect != nil {
+            level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+        }
+    }
+
+    /// 标题栏的关闭按钮（窗口截图路径有 .closable）走这里。
+    /// 有未送出内容时先挂 sheet 确认，确认通过再 `close()`，不阻塞模态。
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard !annotationView.hasUnsavedAnnotations else {
+            confirmDiscardIfNeededAsync { [weak self] confirmed in
+                if confirmed { self?.close() }
+            }
+            return false
+        }
+        return true
+    }
+
+    /// 工具栏「放弃」按钮 / ⌘W / 空闲态 Esc：有未送出内容先确认再关窗。
     ///
-    /// **不能走 `performClose`**：区域截图那条路是 `.borderless`（没有 `.closable`），
-    /// 而 AppKit 对这类窗口的 `performClose` 只响一声、**不关窗** ——
-    /// 实测 `isVisible` 保持为真，也就是「放弃」按钮在**主路径**上完全没反应。
-    /// （对照组：带 `.closable` 的窗口截图那条路是正常的。窗口截图有标题栏 X 可以关，
-    /// 区域截图是无边框的，只有这个按钮 —— 所以坏的恰好是唯一入口。）
-    ///
-    /// 直接问一次再 `close()`：`close()` 自己不会调 `windowShouldClose`（实测 0 次），
-    /// 所以"确认逻辑只有一份"这个初衷仍然成立。
-    ///
-    /// 非 private：探针要直接验证"borderless 窗口上它真的会关窗"——
-    /// 这条主路径曾经整个失效（见上），而失效时不会报错、只是没反应。
+    /// 无未送出内容时同步走到 `close()`（`close()` 自己不调 `windowShouldClose`，
+    /// 不会走 `performClose`——无边框窗上 `performClose` 只响一声不关窗）。
     @objc func discardAndClose() {
-        guard confirmDiscardIfNeeded() else { return }
+        confirmDiscardIfNeededAsync { [weak self] confirmed in
+            if confirmed { self?.close() }
+        }
+    }
+
+    /// ⌘Esc / 右键菜单「直接丢弃退出」：不弹确认，立即丢弃并关窗（明确手势、一次到位）。
+    @objc func forceDiscardAndClose() {
         close()
+    }
+
+    /// 可见时挂 sheet（跟随本窗层级 27，不会被冻屏覆盖层遮挡），离屏时退回普通模态。
+    private func presentAlertOnTop(_ alert: NSAlert) {
+        if isVisible {
+            alert.beginSheetModal(for: self, completionHandler: nil)
+        } else {
+            alert.window.level = NSWindow.Level(rawValue: max(level.rawValue + 1, NSWindow.Level.popUpMenu.rawValue))
+            alert.runModal()
+        }
     }
 
     /// 取色器取到颜色：把 HEX 复制到剪贴板并提示。
@@ -375,6 +452,11 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         }
 
         self.contentView = container
+        // 初始焦点必须落在画布上：工具栏里唯一的 NSTextField 是水印输入框，
+        // 不设 initialFirstResponder 时 AppKit 会自动选它当 key view —— 用户刚进入
+        // 标注按 P/数字键是在往水印框打字，按 Enter/Esc 也全部被 field editor 吞掉。
+        self.initialFirstResponder = annotationView
+        focusCanvas()
     }
 
     /// 工具栏与画布之间那条分隔线。
@@ -475,6 +557,15 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         let appMenuItem = NSMenuItem()
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
+
+        // ── 文件菜单（关闭标注 ⌘W；⌘W 必须靠菜单 keyEquivalent，performClose 在无边框窗上无效）──
+        let fileMenu = NSMenu(title: "文件")
+        let closeItem = NSMenuItem(title: "关闭标注", action: #selector(discardAndClose), keyEquivalent: "w")
+        closeItem.target = self
+        fileMenu.addItem(closeItem)
+        let fileMenuItem = NSMenuItem()
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
 
         // ── 编辑菜单 ──
         let editMenu = NSMenu(title: "编辑")
@@ -852,7 +943,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         // 标题用红色 —— 这是本工具栏上唯一会丢东西的按钮。
         baseY = openGroup(.discard, "", labelWidth: 0)
         let discardBtn = makeToolbarButton(
-            title: "放弃", tooltip: "放弃这张截图并关闭窗口（有未保存的标注时会先确认）",
+            title: "放弃", tooltip: "放弃这张截图并关闭窗口（Esc；有未送出的标注时确认。⌘Esc 不确认直接退出）",
             at: layouts[.discard]!.xs[0],
             y: baseY + 12, tag: 600, action: #selector(discardAndClose))
         discardBtn.attributedTitle = NSAttributedString(
@@ -1082,7 +1173,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     /// Enter：复制到剪贴板并关闭标注窗口（Snipaste 的一步到位行为）。
     ///
     /// **复制成功才关窗**：写剪贴板失败时关掉窗口等于把图丢了，用户只能重新截。
-    func copyAndClose() {
+    @objc func copyAndClose() {
         guard copyImage() else { return }
         close()
     }
@@ -1271,6 +1362,17 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, field === watermarkField else { return }
         annotationView.watermarkConfig.text = field.stringValue
+    }
+
+    /// 水印输入框里按 Enter / Esc：结束输入并把焦点交回画布，不让 field editor 继续吞快捷键。
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === watermarkField else { return false }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:))
+            || commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            focusCanvas()
+            return true
+        }
+        return false
     }
 
     @objc func saveImage() {
@@ -1473,7 +1575,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
             + "若保存的是 HEIC，也可能是这台机器没有 HEIC 编码器，可改存 PNG。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "好")
-        alert.runModal()
+        presentAlertOnTop(alert)
     }
 
     private func presentWriteFailure(_ error: Error, url: URL) {
@@ -1483,7 +1585,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         alert.informativeText = "无法写入 \(url.path)\n\n\(error.localizedDescription)"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "好")
-        alert.runModal()
+        presentAlertOnTop(alert)
     }
 
     // MARK: - 导出辅助
@@ -1535,7 +1637,7 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         alert.informativeText = "macOS 截图标注工具\n\n支持箭头、矩形、圆形、椭圆、聚光灯、表情贴纸、水印等标注功能。"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "好的")
-        alert.runModal()
+        presentAlertOnTop(alert)
     }
 
     @objc private func showHelp() {
@@ -1560,7 +1662,8 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
 
         【区域选区】
         - 拖拽框选，松手进入可调整态：拖内部移动、拖 8 个手柄缩放、框外拖拽重选
-        - 方向键微调 ±1pt（按住 Shift ±10pt）；双击或 Enter 确认进标注，Esc 退出
+        - 方向键微调 ±1pt（按住 Shift ±10pt）；双击/Enter 或点「确认」按钮进标注
+        - 点选区旁「取消」按钮、按 Esc 或点右键都会退出截图；切到其他应用也会自动退出选区
 
         【取色器】
         - 移动鼠标即显示 11×11 放大镜与色值，长按拖拽可以边移边比色
@@ -1628,7 +1731,10 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         - Tab / ⇧Tab   循环切换绘图工具
         - 1 ~ 9        直接选中前 9 个绘图工具（按工具栏从左到右的顺序）
         - 0 / - / =    直接选中第 10 / 11 / 12 个（模糊 / 橡皮 / 取色）
-        - Esc          中断手势回退 / 取消选中 / 清除识别框
+        - Esc          优先中断手势 / 取消选中 / 清除识别框；没有可取消的项时直接关闭标注
+        - ⌘W           关闭标注（有未送出内容先确认）
+        - ⌘Esc         不弹确认直接丢弃并关闭标注（不想保存时一键退出）
+        - 右键         画布上弹出快捷菜单：复制并关闭 / 保存 / 贴图 / 关闭 / 直接丢弃退出
         - Delete       删除选中的对象（连同挂在它上面的箭头）
         - ⌘Z / ⇧⌘Z     撤销 / 重做
         - ⌘D           显示 / 隐藏右侧的 Layer B 调试面板（开发用，默认隐藏）

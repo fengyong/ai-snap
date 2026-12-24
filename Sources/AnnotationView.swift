@@ -511,6 +511,8 @@ class AnnotationView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        // 点画布就把键盘焦点收回画布（若焦点之前停在水印输入框或按钮上）
+        window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         let flags = event.modifierFlags
 
@@ -1045,7 +1047,33 @@ class AnnotationView: NSView {
         onContentSnapshotChanged?()
     }    // MARK: - Keyboard
 
+    override func rightMouseDown(with event: NSEvent) {
+        // 画布任意位置的右键快捷菜单：鼠标即可退出/关闭，不用满屏找工具栏末端按钮
+        guard let aw = window as? AnnotationWindow else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        let menu = NSMenu()
+        func item(_ title: String, _ action: Selector, key: String = "") {
+            let mi = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            mi.target = aw
+            menu.addItem(mi)
+        }
+        item("复制并关闭", #selector(aw.copyAndClose))
+        item("保存为文件…", #selector(aw.saveImage))
+        item("贴到屏幕", #selector(aw.pinImage))
+        menu.addItem(NSMenuItem.separator())
+        item("关闭标注（Esc）", #selector(aw.discardAndClose))
+        item("直接丢弃并退出（⌘Esc）", #selector(aw.forceDiscardAndClose))
+        menu.popUp(positioning: nil, at: convert(event.locationInWindow, from: nil), in: self)
+    }
+
     override func keyDown(with event: NSEvent) {
+        // ⌘Esc：不弹任何确认直接丢弃关闭（明确的一键逃生口）
+        if event.keyCode == 53, event.modifierFlags.contains(.command) {
+            (window as? AnnotationWindow)?.forceDiscardAndClose()
+            return
+        }
         if handleCommandKey(event) { return }
         if handlePlainKey(event) { return }
         // 不认识的键交回 super，保留系统默认行为（例如未处理键的提示音）
@@ -1078,6 +1106,10 @@ class AnnotationView: NSView {
             // 普通用户看到右侧一块莫名的深色分屏只会困惑。
             (window as? AnnotationWindow)?.toggleDebugPanel()
             return true
+        case "w":
+            // 菜单项也绑了 ⌘W；这里兜一层保证画布 firstResponder 路径必达
+            (window as? AnnotationWindow)?.discardAndClose()
+            return true
         default:
             return false
         }
@@ -1091,7 +1123,9 @@ class AnnotationView: NSView {
         if hasModifier { return false }
 
         switch event.keyCode {
-        case 53: // Esc → 取消选中，回到绘制模式
+        case 53: // Esc → 有手势/选中先取消；已无可取消项时关闭标注窗（不再永远关不掉）
+            let inGesture: Bool = { if case .idle = state { return false }; return true }()
+            let hadCancelable = inGesture || (selectedKey != nil) || !ocrHighlights.isEmpty
             // 变换进行中先把它**回退**掉。此刻手势还没走到 mouseUp，
             // 若只是把 state 清成 .idle，mouseUp 就会落进 .idle 分支 ——
             // 半途的位移 / 旋转 / 缩放被留下却没有任何撤销记录，无法挽回。
@@ -1104,6 +1138,10 @@ class AnnotationView: NSView {
                 ocrHighlights = []
             }
             needsDisplay = true
+            if !hadCancelable {
+                // 有未送出标注时 discardAndClose 走 sheet 确认；已送出/空画布直接关窗
+                (window as? AnnotationWindow)?.discardAndClose()
+            }
             return true
 
         case 51, 117: // Delete / Forward Delete
@@ -1130,7 +1168,7 @@ class AnnotationView: NSView {
         // 符号/数字键直选工具。用**字符**而不是 keyCode：主键盘与数字小键的
         // keyCode 不同，字符才是统一的。
         //   1–9 → 前 9 个；0 / - / = → 第 10 / 11 / 12 个（模糊 / 橡皮 / 取色）
-        // 工具已有 12 个，只留 1–9 会让后 3 个无法直选（旧账：数字键只到 9）。
+        // 工具栏共 15 个：数字键直选前 12 个，第 13–15 个（画笔/马克笔/放大镜）走下方 P/M/G。
         if let chars = event.charactersIgnoringModifiers {
             let index: Int?
             switch chars {

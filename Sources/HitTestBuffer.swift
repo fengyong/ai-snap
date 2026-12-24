@@ -68,8 +68,10 @@ class HitTestBuffer {
 
     /// 读取指定位置的颜色 key，用于 hit test
     func pickColorKey(at point: CGPoint) -> UInt32 {
-        let x = Int(point.x)
-        let y = Int(point.y)
+        // 用 floor 而不是 Int()：Int(-0.5) 向零取整得 0，会把左/下边缘外不到 1pt 的
+        // 点误判成第 0 行/列的像素。floor(-0.5) = -1，交给下面的 bounds 判越界。
+        let x = Int(floor(point.x))
+        let y = Int(floor(point.y))
 
         guard x >= 0, x < width, y >= 0, y < height else { return 0 }
         guard let data = context.data else { return 0 }

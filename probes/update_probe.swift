@@ -166,8 +166,8 @@ do {
           UpdateChecker.feedURL(from: "https://") == nil,
           "\(String(describing: UpdateChecker.feedURL(from: "https://")))")
 
-    check("http 也接受（内网自建更新源）",
-          UpdateChecker.feedURL(from: "http://example.com/latest.json")?.scheme == "http")
+    check("http 明文更新源拒绝（打包产物无 ATS 豁免，联网必被系统拦截）",
+          UpdateChecker.feedURL(from: "http://example.com/latest.json") == nil)
 
     check("file:// 也接受（探针靠它跑通整条链路）",
           UpdateChecker.feedURL(from: "file:///tmp/manifest.json")?.scheme == "file")

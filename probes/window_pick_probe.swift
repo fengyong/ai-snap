@@ -105,6 +105,17 @@ do {
     check("0 上滚 → 2（回绕）", WindowPickSupport.steppedCandidateIndex(current: 0, count: 3, scrollUp: true) == 2)
     check("单候选下滚仍在 0", WindowPickSupport.steppedCandidateIndex(current: 0, count: 1, scrollUp: false) == 0)
     check("空列表给 0", WindowPickSupport.steppedCandidateIndex(current: nil, count: 0, scrollUp: false) == 0)
+    // 滚轮手动换选后：光标仍在高亮窗内 → 保持手动选择；移出高亮窗 → 收回悬停模式
+    let hl = CGRect(x: 100, y: 100, width: 300, height: 200)
+    check("手动换选后光标在高亮内移动仍保持选定",
+          WindowPickSupport.shouldKeepManualCandidate(
+              cursor: CGPoint(x: 250, y: 200), highlightFrame: hl, manualSelectionActive: true))
+    check("手动换选后光标移出高亮框则恢复悬停",
+          !WindowPickSupport.shouldKeepManualCandidate(
+              cursor: CGPoint(x: 500, y: 500), highlightFrame: hl, manualSelectionActive: true))
+    check("未手动换选时不锁定（正常跟随鼠标）",
+          !WindowPickSupport.shouldKeepManualCandidate(
+              cursor: CGPoint(x: 250, y: 200), highlightFrame: hl, manualSelectionActive: false))
 }
 
 print("\n=== 6. 选区吸附（SelectionSnapping）===")
@@ -133,6 +144,12 @@ do {
                                        toWindowFrames: [frames[0]])
     check("同轴防塌缩（宽度保持 2）", r5.rect == CGRect(x: 799, y: 100, width: 2, height: 50),
           "\(r5.rect)")
+    // 精确命中不能被旁边 5pt 的邻边拉偏（2026-12-24 实测 minX=100 曾被拉成 105）
+    let exact = SelectionSnapping.snapped(
+        CGRect(x: 100, y: 100, width: 50, height: 50),
+        toWindowFrames: [CGRect(x: 100, y: 0, width: 200, height: 300),
+                         CGRect(x: 105, y: 0, width: 200, height: 300)])
+    check("选区边已精确贴在 x=100 时不被邻边 x=105 拉走", exact.rect.minX == 100, "\(exact.rect)")
     // 空清单原样返回
     let r4 = SelectionSnapping.snapped(CGRect(x: 1, y: 2, width: 3, height: 4),
                                        toWindowFrames: [])

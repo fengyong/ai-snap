@@ -827,6 +827,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSOu
 
         feedURLField = NSTextField(string: "")
         feedURLField.placeholderString = "https://…/latest.json（留空则不检查）"
+        feedURLField.toolTip = "仅支持 https:// 链接（http 明文会被系统安全策略 ATS 拦截）"
         feedURLField.font = NSFont.systemFont(ofSize: 12)
         feedURLField.target = self
         feedURLField.action = #selector(feedURLChanged(_:))
@@ -848,7 +849,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSOu
         root.addArrangedSubview(autoCheckBox)
 
         root.addArrangedSubview(makeHintRow(
-            "清单是一个 JSON 文件，写在上面的地址里。",
+            "清单地址需以 https:// 开头（http 会被拦截）。",
             detail: "格式：{\"version\":\"1.2.0\", \"downloadURL\":\"https://…\", \"notes\":\"…\"}。"
                 + "目前只会提示并跳到下载页，不会自动替换应用本身 —— 那需要先做代码签名与公证。"))
         return root
@@ -1263,8 +1264,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSOu
     // MARK: - 更新设置
 
     @objc private func feedURLChanged(_ sender: NSTextField) {
-        Preferences.shared.updateFeedURL =
-            sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        Preferences.shared.updateFeedURL = trimmed
+        if trimmed.isEmpty || UpdateChecker.feedURL(from: trimmed) != nil {
+            showProblems([])
+        } else {
+            showProblems(["更新地址无效：请填写 https:// 开头的完整链接（http 会被系统安全策略拦截）。"])
+        }
     }
 
     @objc private func autoCheckToggled(_ sender: NSButton) {
@@ -1344,22 +1350,53 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSOu
             return
         }
 
-        switch target {
-        case .region: Preferences.shared.regionCaptureHotkey = config
-        case .window: Preferences.shared.windowCaptureHotkey = config
+        commitRecordedConfig(config, isRegion: target == .region)
+    }
+
+    /// 提交新热键（先写偏好触发重注册试跑；失败则回滚偏好、重注册旧键并刷回按钮标题）。
+    /// internal：退出链路/配置准确性探针可直接验证失败回滚与成功落盘两条分支。
+    func commitRecordedConfig(_ config: HotkeyConfig, isRegion: Bool) {
+        let oldRegion = Preferences.shared.regionCaptureHotkey
+        let oldWindow = Preferences.shared.windowCaptureHotkey
+        if isRegion {
+            Preferences.shared.regionCaptureHotkey = config
+        } else {
+            Preferences.shared.windowCaptureHotkey = config
         }
 
-        stopRecording()
-        showProblems(onHotkeysChanged?() ?? [])
+        let problems = onHotkeysChanged?() ?? []
+        if problems.isEmpty {
+            stopRecording()          // 内部 refreshFromPreferences 读新偏好，按钮显示新组合
+            showProblems([])
+        } else {
+            // 注册失败（被其它应用占用 / 与本应用另一动作重复等）：
+            // 回滚偏好 + 重新注册旧键 + 刷回按钮标题，不能把失败组合留在界面上冒充生效。
+            Preferences.shared.regionCaptureHotkey = oldRegion
+            Preferences.shared.windowCaptureHotkey = oldWindow
+            _ = onHotkeysChanged?()  // 让 applyAll 重新注册回旧组合（其先 unregisterAll）
+            stopRecording()          // 按钮恢复为已生效的旧快捷键
+            showProblems(problems + ["快捷键未能生效，已保留原快捷键。"])
+        }
     }
 
     // MARK: - 恢复默认
 
     @objc private func resetHotkeys() {
+        let oldRegion = Preferences.shared.regionCaptureHotkey
+        let oldWindow = Preferences.shared.windowCaptureHotkey
         Preferences.shared.regionCaptureHotkey = Preferences.Defaults.regionCaptureHotkey
         Preferences.shared.windowCaptureHotkey = Preferences.Defaults.windowCaptureHotkey
-        refreshFromPreferences()
-        showProblems(onHotkeysChanged?() ?? [])
+        let problems = onHotkeysChanged?() ?? []
+        if problems.isEmpty {
+            refreshFromPreferences()
+            showProblems([])
+        } else {
+            Preferences.shared.regionCaptureHotkey = oldRegion
+            Preferences.shared.windowCaptureHotkey = oldWindow
+            _ = onHotkeysChanged?()
+            refreshFromPreferences()
+            showProblems(problems + ["默认快捷键未能生效，已恢复原快捷键。"])
+        }
     }
 
     @objc private func resetAll() {

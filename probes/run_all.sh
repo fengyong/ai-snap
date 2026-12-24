@@ -189,7 +189,7 @@ run_probe toolbar_budget_probe   "${ALL_SOURCES[@]}"
 run_probe settings_scroll_probe  Sources/Models.swift Sources/Capture/ScreenGeometry.swift \
                                  Sources/Preferences.swift Sources/HotkeyManager.swift \
                                  Sources/LaunchAtLogin.swift Sources/History/CaptureHistory.swift \
-                                 Sources/Export/ImageEncode.swift \
+                                 Sources/Export/ImageEncode.swift Sources/Update/UpdateChecker.swift \
                                  Sources/SettingsWindow.swift
 # 本轮修复的回归探针：整模块（要构造真实画布与标注窗口）
 run_probe postfix_probe          "${ALL_SOURCES[@]}"
@@ -249,6 +249,9 @@ run_probe export_trust_probe      "${ALL_SOURCES[@]}"
 run_probe history_transaction_probe Sources/History/CaptureHistory.swift \
                                  Sources/Export/ImageEncode.swift
 run_probe attachment_consistency_probe "${ALL_SOURCES[@]}"
+# 2026-12-24 退出链路修复回归：初始焦点在画布、⌘W/Esc/⌘Esc 关窗、确认用 sheet 不被画布盖住、
+# 选区右键取消与可点确认/取消按钮、菜单栏穿透、边界钳制同源、热键失败回滚（不发真实抓屏请求）
+run_probe exit_flow_probe          "${ALL_SOURCES[@]}"
 
 # 权限探针**不默认跑** —— 它必须真的发一次抓屏请求，而那会让探针二进制被登记进
 # 「系统设置 → 隐私与安全性 → 屏幕录制」。探针每次都编译到新的临时路径，于是跑一次

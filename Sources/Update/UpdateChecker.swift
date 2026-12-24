@@ -138,10 +138,13 @@ enum UpdateChecker {
     /// 在入口处挡掉，才能给出"还没配置更新地址"这种说得清的提示。
     static func feedURL(from raw: String) -> URL? {
         let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 只放 https / file：打包产物 Info.plist 没有 ATS 豁免，http 明文更新地址
+        // 能过这里的校验、却在联网时被系统 ATS 拦下，用户只得到一句莫名其妙的失败。
+        // 在入口就拒绝 http，配合设置页即时提示，不让用户误以为已配置成功。
         guard !raw.isEmpty, let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(),
-              ["http", "https", "file"].contains(scheme) else { return nil }
-        // file:// 没有 host（探针就靠它跑通整条链路），http(s) 必须有
+              ["https", "file"].contains(scheme) else { return nil }
+        // file:// 没有 host（探针靠它跑通整条链路），https 必须有
         if scheme != "file" && (url.host ?? "").isEmpty { return nil }
         return url
     }

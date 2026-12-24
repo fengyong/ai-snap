@@ -31,6 +31,17 @@ final class RegionSelectionWindow: NSObject {
 
     private var overlays: [ScreenOverlay] = []
 
+    /// Esc 的 local 监视器：与 WindowPickOverlay 同款，不依赖视图恰好是 firstResponder
+    private var keyMonitor: Any?
+    /// 回调只发一次的幂等守卫（协调器的 Esc 监视器与视图的 keyDown 可能先后触到取消）
+    private var completionSent = false
+    /// 覆盖层当前是否处于「等待用户选区」阶段（区别于选完后留在后面当冻结背景的标注阶段）
+    private(set) var isAwaitingSelection = false
+    /// 覆盖层窗口当前应在屏幕上（未被 orderOut）
+    private var overlaysOnScreen = false
+    /// 标注阶段用户切到别的应用时，临时把冻结背景层撤下（标注窗本身由 AppDelegate 降到普通层级）
+    private var backgroundSuspended = false
+
     /// 光标是否已 push（用于让 pop 幂等，见 restoreCursorIfNeeded）
     private var cursorPushed = false
     private var cursorRestored = false
@@ -63,6 +74,8 @@ final class RegionSelectionWindow: NSObject {
             window.ignoresMouseEvents = false
             window.acceptsMouseMovedEvents = true
             let view = RegionSelectionView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            // 菜单栏顶边与屏幕顶边的高差即菜单栏厚度（副屏/刘海屏均适用，不含底部 Dock）
+            view.menuBarHeight = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
             window.contentView = view
             self.window = window
             self.view = view
@@ -158,6 +171,24 @@ final class RegionSelectionWindow: NSObject {
         NSCursor.crosshair.push()
         cursorPushed = true
         cursorRestored = false
+        overlaysOnScreen = true
+        isAwaitingSelection = true
+
+        // local 键盘兜底：即便焦点意外落到了本应用其它窗口上，Esc 仍能取消选区
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.isAwaitingSelection else { return event }
+                if event.keyCode == 53 {   // Esc
+                    self.cancelSelection()
+                    return nil
+                }
+                return event
+            }
+        }
+    }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 
     /// 选区在某块屏上完成：从**那块屏**的冻结帧裁剪。
@@ -166,24 +197,30 @@ final class RegionSelectionWindow: NSObject {
     /// 而副屏原点可为负，所以显式偏移该屏的 frame（init 时冻结的那块屏对象，
     /// 不是此刻重取 —— 后者可能换屏，见 ScreenOverlay 的说明）。
     private func finishSelection(overlay: ScreenOverlay, rect: NSRect) {
+        guard isAwaitingSelection, !completionSent else { return }
+        isAwaitingSelection = false
         // 确认屏之外不允许再有活动选区：其余屏若还挂着 adjustable 状态（比如
         // 用户在 A 屏松手、又去 B 屏双击确认），这里统一清掉，别让手柄和提示
         // 一直留在那块屏的冻结帧上。
         for other in overlays where other !== overlay {
             other.view.discardPendingSelection()
         }
-        let screenRect = rect.offsetBy(dx: overlay.screen.frame.minX, dy: overlay.screen.frame.minY)
+        // 屏幕矩形先钳进本屏再同时用于「裁图」和「anchorRect」：
+        // 旧实现裁图时 pixelRect 会 intersection(imageBounds) 把图裁回屏内，
+        // anchorRect 却仍是屏外原矩形 —— 反向拖出屏左/上边缘时画布与内容错位。
+        let screenRect = Self.clampedScreenRect(viewRect: rect, screenFrame: overlay.screen.frame)
 
         // 不再立刻收掉覆盖层：它们要留着当「就地编辑」的背景（周围保持变暗），
         // 等标注窗口关闭时由调用方调 hideOverlays() 收掉。
         // 但必须停止接收鼠标事件，否则会挡住标注窗口的交互。
         stopInteracting()
 
-        guard let frozen = overlay.frozenImage,
+        guard !screenRect.isNull, screenRect.width > 0, screenRect.height > 0,
+              let frozen = overlay.frozenImage,
               let cropped = frozen.cropped(fromAppKitRect: screenRect,
                                            screenFrame: overlay.screen.frame) else {
             hideOverlays()
-            completionHandler(nil)
+            deliverCompletion(nil)
             return
         }
         // 纯裁剪，没有异步等待 —— 这正是「先截后选」换来的收益
@@ -192,16 +229,28 @@ final class RegionSelectionWindow: NSObject {
         // 于是裁剪与显示两侧用的是同一个数：即便捕获返回的分辨率与屏幕倍率不符，
         // 画布尺寸仍然与选区像素严格对应，不会出现"画布缩成选区一半"。
         // 注意倍率按**选区屏**算：副屏与主屏的 Retina 倍率可以不同。
-        completionHandler(CapturedImage(
+        deliverCompletion(CapturedImage(
             image: cropped,
             pixelScale: CapturedImage.scale(pixelWidth: frozen.width,
                                             pointWidth: overlay.screen.frame.width),
             anchorRect: screenRect))
     }
 
-    private func cancelSelection() {
+    /// 视图坐标选区 → AppKit 全局屏幕矩形并钳进本屏（裁图与 anchorRect 共用的同源纯函数）。
+    static func clampedScreenRect(viewRect: NSRect, screenFrame: NSRect) -> NSRect {
+        viewRect.offsetBy(dx: screenFrame.minX, dy: screenFrame.minY).intersection(screenFrame)
+    }
+
+    private func deliverCompletion(_ result: CapturedImage?) {
+        guard !completionSent else { return }
+        completionSent = true
+        completionHandler(result)
+    }
+
+    func cancelSelection() {
+        isAwaitingSelection = false
         hideOverlays()
-        completionHandler(nil)
+        deliverCompletion(nil)
     }
 
     /// 保留冻结画面，但不再吃鼠标事件。
@@ -209,11 +258,43 @@ final class RegionSelectionWindow: NSObject {
         restoreCursorIfNeeded()
         for overlay in overlays {
             overlay.window.ignoresMouseEvents = true
+            overlay.view.hideOverlayControls()
+        }
+    }
+
+    /// 标注阶段用户切到其他应用时：临时把冻结背景层撤下，让出整台屏幕。
+    func suspendBackground() {
+        guard !isAwaitingSelection, overlaysOnScreen, !backgroundSuspended else { return }
+        backgroundSuspended = true
+        restoreCursorIfNeeded()
+        for overlay in overlays {
+            overlay.window.orderOut(nil)
+        }
+    }
+
+    /// 用户切回 AISnap 时：恢复冻结背景层（仍是 ignoresMouseEvents 的纯背景）。
+    func resumeBackground() {
+        guard backgroundSuspended else { return }
+        backgroundSuspended = false
+        guard overlaysOnScreen else { return }
+        for overlay in overlays {
+            overlay.window.orderFront(nil)
+            overlay.view.display()
         }
     }
 
     /// 收掉全部覆盖层。标注窗口关闭时由 AppDelegate 调用。
     func hideOverlays() {
+        isAwaitingSelection = false
+        overlaysOnScreen = false
+        backgroundSuspended = false
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        for overlay in overlays {
+            overlay.view.hideOverlayControls()
+        }
         restoreCursorIfNeeded()
         for overlay in overlays {
             overlay.window.orderOut(nil)
@@ -334,6 +415,143 @@ class RegionSelectionView: NSView {
     }
 
     private let dimAlpha: CGFloat = 0.35
+
+    // MARK: 菜单栏穿透与可点控制条
+
+    /// 本屏菜单栏厚度（点）。覆盖层窗口层级高于菜单栏，但非选区的菜单栏带点击穿透给系统菜单栏。
+    var menuBarHeight: CGFloat = 0
+
+    /// 松手后（adjustable 态）浮在选区旁的一体控制条：尺寸 + 确认/取消按钮 + 操作提示。
+    /// 做成真实 NSView/NSButton 子视图而不是纯文字绘制：鼠标直接可点，且内部用 AutoLayout
+    /// 之外的显式排布一次算好，尺寸标签与提示文字永远不会再叠画到一起。
+    private(set) var adjustmentBarView: NSView!
+    private(set) var confirmButton: NSButton!
+    private(set) var cancelButton: NSButton!
+    private var barSizeLabel: NSTextField!
+    private var barHintLabel: NSTextField!
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        buildAdjustmentBar()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        buildAdjustmentBar()
+    }
+
+    private func buildAdjustmentBar() {
+        let barWidth: CGFloat = 268, barHeight: CGFloat = 52
+        let bar = NSView(frame: NSRect(x: 0, y: 0, width: barWidth, height: barHeight))
+        bar.wantsLayer = true
+        bar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
+        bar.layer?.cornerRadius = 8
+        bar.layer?.borderWidth = 1
+        bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        bar.toolTip = "拖动移动 · 拖边角手柄缩放 · 选区外拖拽重选 · 右键或 Esc 取消"
+
+        let sizeLabel = NSTextField(labelWithString: "")
+        sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        sizeLabel.textColor = .white
+        sizeLabel.frame = NSRect(x: 10, y: 29, width: 132, height: 16)
+        bar.addSubview(sizeLabel)
+        barSizeLabel = sizeLabel
+
+        let confirm = NSButton(title: "确认", target: self, action: #selector(confirmBarClicked))
+        confirm.bezelStyle = .rounded
+        confirm.font = NSFont.systemFont(ofSize: 12)
+        confirm.frame = NSRect(x: 142, y: 25, width: 56, height: 23)
+        confirm.toolTip = "确认选区并进入标注（Enter / 双击）"
+        bar.addSubview(confirm)
+        confirmButton = confirm
+
+        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelBarClicked))
+        cancel.bezelStyle = .rounded
+        cancel.font = NSFont.systemFont(ofSize: 12)
+        cancel.frame = NSRect(x: 202, y: 25, width: 56, height: 23)
+        cancel.toolTip = "取消截图（Esc / 右键）"
+        bar.addSubview(cancel)
+        cancelButton = cancel
+
+        let hint = NSTextField(labelWithString: "拖动移动 · 边角缩放 · Esc/右键取消")
+        hint.font = NSFont.systemFont(ofSize: 10)
+        hint.textColor = NSColor.white.withAlphaComponent(0.85)
+        hint.frame = NSRect(x: 10, y: 6, width: 250, height: 14)
+        bar.addSubview(hint)
+        barHintLabel = hint
+
+        bar.isHidden = true
+        addSubview(bar)
+        adjustmentBarView = bar
+    }
+
+    /// 菜单栏条带内且不在当前选区里的点击穿透给系统菜单栏/状态栏图标。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if menuBarHeight > 0, point.y >= bounds.maxY - menuBarHeight,
+           !(activeRect?.contains(point) ?? false) {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+
+    /// 同步控制条的显隐、尺寸文本与落点（每次矩形/状态变化后调用）。
+    private func updateOverlayControls() {
+        guard isAdjusting, let rect = activeRect, let bar = adjustmentBarView else {
+            hideOverlayControls()
+            return
+        }
+        barSizeLabel.stringValue = "\(Int(rect.width)) × \(Int(rect.height))"
+        let barSize = bar.frame.size
+        var x = rect.midX - barSize.width / 2
+        x = min(max(x, bounds.minX + 4), max(bounds.maxX - barSize.width - 4, bounds.minX + 4))
+        // 默认放选区下方；底部放不下翻到上方；两者都放不下（近满屏选区）夹进屏幕内
+        var y = rect.minY - barSize.height - 8
+        if y < bounds.minY + 4 {
+            y = rect.maxY + 8
+        }
+        if y + barSize.height > bounds.maxY - 4 {
+            y = max(bounds.minY + 4, bounds.maxY - barSize.height - 4)
+        }
+        bar.frame = NSRect(x: x, y: y, width: barSize.width, height: barSize.height)
+        bar.isHidden = false
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func hideOverlayControls() {
+        adjustmentBarView?.isHidden = true
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    /// 探针可直接读取的控制条在视图坐标下的 frame（nil = 控制条未显示）。
+    var visibleControlBarFrame: NSRect? {
+        guard let bar = adjustmentBarView, !bar.isHidden else { return nil }
+        return bar.frame
+    }
+
+    @objc private func confirmBarClicked() {
+        guard isAdjusting, let rect = activeRect else { return }
+        confirm(rect: rect)
+    }
+
+    @objc private func cancelBarClicked() {
+        cancelFromUserAction()
+    }
+
+    /// 用户主动取消（取消按钮 / 右键 / Esc）：清空本屏选区状态并通知协调器退出。
+    private func cancelFromUserAction() {
+        state = .idle
+        activeRect = nil
+        snappedWindowFrame = nil
+        hideOverlayControls()
+        onCancel?()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        // 与 Esc 一致：任何状态右键即取消整张截图（对齐 Snipaste / 微信截图习惯）
+        cancelFromUserAction()
+    }
 
     // MARK: 手柄几何
 
@@ -474,7 +692,7 @@ class RegionSelectionView: NSView {
             activeRect = nil
             snappedWindowFrame = nil
         }
-        needsDisplay = true
+        updateOverlayControls()
         window?.invalidateCursorRects(for: self)
     }
 
@@ -482,7 +700,8 @@ class RegionSelectionView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         switch state {
         case .dragging(let start):
-            activeRect = snapped(rectFromPoints(start, p))
+            // 拖拽创建也钳在屏内（intersection 缩边，不推平起点），保证与裁图范围一致
+            activeRect = snapped(rectFromPoints(start, p).intersection(bounds))
         case .moving(let start, let original):
             // 移动也吸附窗口边（Snipaste 同款「磁性」手感）：先钳屏再吸附——
             // 吸附目标都是屏内窗口，钳完的矩形才与它们处在同一几何关系里。
@@ -494,7 +713,7 @@ class RegionSelectionView: NSView {
         case .idle, .adjustable:
             break
         }
-        needsDisplay = true
+        updateOverlayControls()
     }
 
     /// 选区矩形（视图坐标）→ 全局空间吸附 → 转回视图坐标。
@@ -552,17 +771,14 @@ class RegionSelectionView: NSView {
         case .idle, .adjustable:
             break
         }
-        needsDisplay = true
+        updateOverlayControls()
         window?.invalidateCursorRects(for: self)
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { // Escape：任何状态都退出整个覆盖层
             // 重选不必经 Esc —— 在选区外拖即可（Snipaste 同款语义）
-            state = .idle
-            activeRect = nil
-            snappedWindowFrame = nil
-            onCancel?()
+            cancelFromUserAction()
             return
         }
         guard case .adjustable = state, var rect = activeRect else { return }
@@ -583,7 +799,7 @@ class RegionSelectionView: NSView {
             return
         }
         activeRect = clampedToScreen(rect)
-        needsDisplay = true
+        updateOverlayControls()
         window?.invalidateCursorRects(for: self)
     }
 
@@ -636,14 +852,10 @@ class RegionSelectionView: NSView {
         //    画面与拖拽中毫无差别，用户不知道流程停在了哪一步。
         if isAdjusting {
             drawHandles(ctx: ctx, for: selectionRect)
-        }
-
-        // 5. 尺寸提示：贴在选区上方（太靠上时改放下方）；移动/缩放中实时刷新
-        drawSizeLabel(ctx: ctx, for: selectionRect)
-
-        // 6. 操作提示（仅 adjustable 族态）：与手柄、光标构成完整的证据链
-        if isAdjusting {
-            drawAdjustmentHint(ctx: ctx, for: selectionRect)
+            // 尺寸、确认/取消按钮与操作提示统一由 adjustmentBarView 承载（子视图自动绘制）
+        } else {
+            // 5. 拖拽中只画尺寸标签（adjustable 的尺寸已并入控制条，避免双份/叠字）
+            drawSizeLabel(ctx: ctx, for: selectionRect)
         }
     }
 
@@ -662,6 +874,10 @@ class RegionSelectionView: NSView {
             guard hit.width > 0, hit.height > 0 else { continue }
             addCursorRect(hit, cursor: handle.cursor)
         }
+        // 最后加（后加的优先）：控制条与按钮区域用普通箭头光标，不显示十字
+        if let bar = adjustmentBarView, !bar.isHidden {
+            addCursorRect(bar.frame, cursor: .arrow)
+        }
     }
 
     /// 清掉本屏挂着的选区状态（协调器在「另一屏开始交互 / 某屏确认」时对其余屏调用）。
@@ -670,7 +886,7 @@ class RegionSelectionView: NSView {
         state = .idle
         activeRect = nil
         snappedWindowFrame = nil
-        needsDisplay = true
+        hideOverlayControls()
     }
 
     /// 手柄：白底黑边小方块，中心落在 8 个锚点上。
@@ -687,46 +903,18 @@ class RegionSelectionView: NSView {
         }
     }
 
-    /// adjustable 族态的操作提示，贴在尺寸标签旁（同样有上/下两种落位）。
-    /// 这行字与手柄、光标变化互为印证 —— 上次翻车的反面教训：只给这一行字
-    /// 而没有手柄和交互，用户根本不知道流程停在了哪一步。
-    private func drawAdjustmentHint(ctx: CGContext, for rect: NSRect) {
-        let text = "拖动移动 · 拖边角缩放 · 选区外拖重选 · 双击/Enter 确认 · Esc 退出"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11),
-            .foregroundColor: NSColor.white,
-        ]
-        let size = (text as NSString).size(withAttributes: attributes)
-        let padding: CGFloat = 6
-        let box = NSSize(width: size.width + padding * 2, height: size.height + padding)
-
-        var origin = NSPoint(x: rect.minX, y: rect.maxY + 26)
-        if origin.y + box.height > bounds.maxY {
-            origin.y = rect.minY - box.height - 22
-        }
-        origin.x = min(max(origin.x, bounds.minX), max(bounds.maxX - box.width, bounds.minX))
-        origin.y = min(max(origin.y, bounds.minY), max(bounds.maxY - box.height, bounds.minY))
-
-        ctx.setFillColor(NSColor.black.withAlphaComponent(0.65).cgColor)
-        ctx.fill(NSRect(origin: origin, size: box))
-        (text as NSString).draw(
-            at: NSPoint(x: origin.x + padding, y: origin.y + padding / 2),
-            withAttributes: attributes
-        )
-    }
-
     /// 认为"这是一次有效选区"的最小边长（点）。
     ///
     /// 比它更小的拖拽按误触处理。这个数以前是散在 `mouseUp` 里的字面量 `5`，
     /// 现在抽出来，好让尺寸标签也能拿它给出"太小了"的可见提示。
     static let minimumSelectionSide: CGFloat = 5
 
-    /// 确认选区（双击选区内部 / Enter 的唯一路径；Esc 走 onCancel）
+    /// 确认选区（双击选区内部 / Enter / 「确认」按钮；Esc、右键、取消按钮走 onCancel）
     private func confirm(rect: NSRect) {
         state = .idle
         activeRect = nil
         snappedWindowFrame = nil
-        needsDisplay = true
+        hideOverlayControls()
         onSelectionComplete?(rect)
     }
 

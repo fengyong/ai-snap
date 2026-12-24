@@ -65,6 +65,17 @@ enum WindowPickSupport {
     static func steppedCandidateIndex(current: Int?, count: Int, scrollUp: Bool) -> Int {
         CyclicIndex.step(current, count: count, reverse: scrollUp)
     }
+
+    /// 滚轮手动换选后，这次鼠标移动是否应保持当前手动选定项（不重置回 Z 序第 0 个）。
+    ///
+    /// 规则：处于手动选定状态且光标仍在当前高亮窗口框内 → 保持；一旦光标移出该框
+    /// → 交回普通悬停跟随。纯函数供离屏探针直接验证。
+    static func shouldKeepManualCandidate(cursor: CGPoint,
+                                          highlightFrame: CGRect?,
+                                          manualSelectionActive: Bool) -> Bool {
+        guard manualSelectionActive, let frame = highlightFrame else { return false }
+        return frame.contains(cursor)
+    }
 }
 
 // MARK: - 选区窗口吸附
@@ -96,28 +107,45 @@ enum SelectionSnapping {
         var bestDisplacement = CGFloat.greatestFiniteMagnitude
 
         for frame in frames {
-            func nearestWithin(_ value: CGFloat, _ targets: [CGFloat]) -> CGFloat {
-                var best = value
+            func nearestTarget(_ value: CGFloat, _ targets: [CGFloat]) -> CGFloat? {
+                // best 用 nil 当「没选中目标」哨兵，不能拿 best == value 判断：
+                // 目标恰好等于 value（距离 0 精确命中）时 best 仍等于 value，邻边会把已对齐的边拉走。
+                var best: CGFloat?
                 for t in targets where abs(value - t) <= threshold {
-                    if best == value || abs(t - value) < abs(best - value) { best = t }
+                    if let current = best {
+                        if abs(t - value) < abs(current - value) { best = t }
+                    } else {
+                        best = t
+                    }
+                    if best == value { break }   // 精确命中，不可能更近
                 }
                 return best
             }
 
-            var newMinX = nearestWithin(rect.minX, [frame.minX, frame.maxX])
-            var newMaxX = nearestWithin(rect.maxX, [frame.minX, frame.maxX])
-            var newMinY = nearestWithin(rect.minY, [frame.minY, frame.maxY])
-            var newMaxY = nearestWithin(rect.maxY, [frame.minY, frame.maxY])
-            // 防塌缩：同轴吸到同一点 → 该轴保持原值
-            if newMinX == newMaxX { newMinX = rect.minX; newMaxX = rect.maxX }
-            if newMinY == newMaxY { newMinY = rect.minY; newMaxY = rect.maxY }
+            var tMinX = nearestTarget(rect.minX, [frame.minX, frame.maxX])
+            var tMaxX = nearestTarget(rect.maxX, [frame.minX, frame.maxX])
+            var tMinY = nearestTarget(rect.minY, [frame.minY, frame.maxY])
+            var tMaxY = nearestTarget(rect.maxY, [frame.minY, frame.maxY])
+            var newMinX = tMinX ?? rect.minX
+            var newMaxX = tMaxX ?? rect.maxX
+            var newMinY = tMinY ?? rect.minY
+            var newMaxY = tMaxY ?? rect.maxY
+            // 防塌缩：同轴吸到同一点 → 该轴放弃吸附（该轴也不再计入贴合边数）
+            if newMinX == newMaxX {
+                newMinX = rect.minX; newMaxX = rect.maxX
+                tMinX = nil; tMaxX = nil
+            }
+            if newMinY == newMaxY {
+                newMinY = rect.minY; newMaxY = rect.maxY
+                tMinY = nil; tMaxY = nil
+            }
 
-            var edges = 0
-            var displacement: CGFloat = 0
-            if newMinX != rect.minX { edges += 1; displacement += abs(newMinX - rect.minX) }
-            if newMaxX != rect.maxX { edges += 1; displacement += abs(newMaxX - rect.maxX) }
-            if newMinY != rect.minY { edges += 1; displacement += abs(newMinY - rect.minY) }
-            if newMaxY != rect.maxY { edges += 1; displacement += abs(newMaxY - rect.maxY) }
+            // 贴合边数按「有目标边在阈值内」计，而不是按「坐标发生了移动」计：
+            // 已经精确贴在窗口边上的边（位移 0）本来就算贴着这个窗口；若只按位移计数，
+            // 已对齐窗口 A 的边得 0 分，会被旁边 5pt 外另一窗口 B 的边（位移 5，得 1 分）抢走。
+            let edges = [tMinX, tMaxX, tMinY, tMaxY].compactMap { $0 }.count
+            let displacement = abs(newMinX - rect.minX) + abs(newMaxX - rect.maxX)
+                + abs(newMinY - rect.minY) + abs(newMaxY - rect.minY)
             let candidate = CGRect(x: newMinX, y: newMinY,
                                    width: newMaxX - newMinX, height: newMaxY - newMinY)
 

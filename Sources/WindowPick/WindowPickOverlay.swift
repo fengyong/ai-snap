@@ -59,7 +59,13 @@ final class WindowPickOverlay: NSObject {
 
     private var layers: [ScreenLayer] = []
     private var monitor: Any?
+    private var resignObserver: NSObjectProtocol?
+    private var finished = false
     private var cursorPushed = false
+    /// 滚轮手动换选后置 true；光标仍停留在当前高亮窗口内时，mouseMoved 不再把候选重置回 0。
+    private var manualSelectionActive = false
+    /// 当前高亮窗口的全局 AppKit frame（供手动选定保持判定使用）。
+    private var lastHighlightGlobalFrame: CGRect?
 
     /// 光标处的候选（按 Z 序）与滚轮换选的下标；空列表 = 光标下没有可截窗口（桌面）。
     private var candidates: [WindowPickSupport.Candidate] = []
@@ -100,6 +106,14 @@ final class WindowPickOverlay: NSObject {
             self?.handle(event)
             return nil   // 全部吞掉：选择模式是模态的，覆盖层之下不该有人收到事件
         }
+
+        // 用户 ⌘Tab / 点 Dock 切到别的应用：立刻取消选择并收掉全屏覆盖层，
+        // 避免覆盖层（level .statusBar+1）压在新应用窗口上、Esc 却已归对方所有。
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.finish(nil)
+        }
     }
 
     /// 主动收场（外部要求取消时用，例如同时发起了区域截图）。
@@ -113,11 +127,15 @@ final class WindowPickOverlay: NSObject {
         case .mouseMoved:
             refreshHighlight(force: false)
         case .scrollWheel:
-            // 滚轮在重叠窗口间换选：下滚回到 Z 序更靠前的，上滚往更深的翻
+            // 滚轮在重叠窗口间换选：scrollingDeltaY > 0 走 reverse（往 Z 序靠前），< 0 往更深翻
             guard !candidates.isEmpty else { return }
             candidateIndex = WindowPickSupport.steppedCandidateIndex(
                 current: candidateIndex, count: candidates.count,
                 scrollUp: event.scrollingDeltaY > 0)
+            manualSelectionActive = true
+            if let index = candidateIndex, candidates.indices.contains(index) {
+                lastHighlightGlobalFrame = candidates[index].frame
+            }
             redrawHighlight()
         case .leftMouseDown:
             // 光标下没有可截窗口（桌面）＝这次选择落空，按取消处理：
@@ -140,12 +158,21 @@ final class WindowPickOverlay: NSObject {
         }
         lastTestPoint = location
 
+        // 滚轮已手动换选：光标仍在当前高亮窗口内时保持选定，不因轻微手抖跳回顶层窗口。
+        if !force && WindowPickSupport.shouldKeepManualCandidate(
+            cursor: location, highlightFrame: lastHighlightGlobalFrame,
+            manualSelectionActive: manualSelectionActive) {
+            return
+        }
+
         // 光标换屏时跟随 key：mouseMoved 只派发给 key window，换 key 之后
         // 下一帧移动事件才继续到达（ Esc 也始终有人接）。
         if let keyLayer = layers.first(where: { $0.window.frame.contains(location) }),
            !keyLayer.window.isKeyWindow {
             keyLayer.window.makeKey()
         }
+
+        manualSelectionActive = false
 
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
@@ -170,6 +197,7 @@ final class WindowPickOverlay: NSObject {
         let current: WindowPickSupport.Candidate? = candidates.isEmpty
             ? nil
             : candidates[min(candidateIndex ?? 0, candidates.count - 1)]
+        lastHighlightGlobalFrame = current?.frame
         for layer in layers {
             if let current {
                 // 全局 AppKit 坐标 → 该屏视图坐标（视图原点 = 屏原点，副屏原点可为负）
@@ -185,6 +213,12 @@ final class WindowPickOverlay: NSObject {
     }
 
     private func finish(_ windowID: CGWindowID?) {
+        guard !finished else { return }
+        finished = true
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil

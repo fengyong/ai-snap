@@ -6,6 +6,24 @@ private final class WeakRegionSelectionBox {
     weak var value: RegionSelectionWindow?
 }
 
+/// 保证 continuation 最多被 resume 一次（用于「真超时」赛跑，不阻塞等待挂起的 SCK 子任务）。
+private final class OnceBoolContinuation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Bool) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: value)
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var statusItem: NSStatusItem!
     /// 状态栏菜单。不再直接挂到 `statusItem.menu`（那样左键/右键都只会弹菜单、无法绑动作），
@@ -37,6 +55,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private static let regionPermissionClaimTimeout: TimeInterval = 15
     /// 窗口选择模式覆盖层。非 nil 即处于模态选择中（热键/菜单入口据此拒绝重入）。
     private var windowPickOverlay: WindowPickOverlay?
+    /// 窗口截图权限预检占坑序号：看门狗只释放自己那一次，不误清新请求的占坑。
+    private var windowCaptureClaim = 0
     /// 延迟截图的倒计时。非 nil 即倒计时中（此时不再接受第二次延迟请求）。
     private var countdownHUD: CountdownHUD?
     private var annotationWindow: AnnotationWindow?
@@ -45,11 +65,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// ⌘Q / 菜单里的「退出 AISnap」也要走一遍"放弃标注"的确认。
     ///
-    /// 之前只覆盖了标题栏 X 与工具栏「放弃」按钮 —— 按 ⌘Q 会**直接退出**，
-    /// 图上的标注静默丢失，连一句提示都没有。数据丢失的口子留一个就等于没堵。
+    /// 用 `.terminateLater` + sheet 确认而不是同步 `runModal()`：
+    /// 标注窗层级 27，模态弹窗会被压到层级 8 藏进画布背后。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let window = annotationWindow else { return .terminateNow }
-        return window.confirmDiscardIfNeeded() ? .terminateNow : .terminateCancel
+        guard window.hasUnsavedContent else { return .terminateNow }
+        window.confirmDiscardIfNeededAsync { confirmed in
+            NSApp.reply(toApplicationShouldTerminate: confirmed)
+        }
+        return .terminateLater
+    }
+
+    /// 切到别的应用：选区阶段直接取消覆盖层；标注阶段把冻结背景撤下、标注窗降回普通层级。
+    /// 这样无论 ⌘Tab 还是点 Dock，用户都能正常在其它应用里工作，不再被冻屏层盖住。
+    func applicationDidResignActive(_ notification: Notification) {
+        if annotationWindow == nil, regionSelectionWindow?.isAwaitingSelection == true {
+            regionSelectionWindow?.cancelSelection()
+            regionSelectionWindow = nil
+        }
+        regionSelectionWindow?.suspendBackground()
+        annotationWindow?.suspendAboveOtherApps()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        annotationWindow?.restoreAboveOtherApps()
+        regionSelectionWindow?.resumeBackground()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -167,8 +207,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard triggeredByUser else { return }
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "还没有配置更新地址"
-            alert.informativeText = "在「偏好设置 → 高级 → 清单地址」里填入更新清单（appcast）的地址后即可检查。\n\n"
+            alert.messageText = "尚未配置有效的更新地址"
+            alert.informativeText = "请在「偏好设置 → 高级 → 清单地址」里填入 https:// 开头的更新清单地址（http 会被系统拦截，不被支持；本地测试可用 file://）。\n\n"
                 + "清单是一个 JSON 文件，例如：\n"
                 + "{\"version\": \"1.2.0\", \"downloadURL\": \"https://…\", \"notes\": \"修复了…\"}"
             alert.addButton(withTitle: "打开偏好设置")
@@ -268,28 +308,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// SCK 偶发慢时**主线程整整卡 1 秒**（截图入口，用户直接能感觉到）。
     /// 现在两个调用点都改成 `Task { @MainActor in ... }` + `await`，主线程照常跑 runloop。
     ///
-    /// **超时仍然要留**，只是从"阻塞主线程"换成"不阻塞"：SCK 万一不回来，这个 Task 会
-    /// 永远挂着，用户按快捷键**什么反应都没有** —— 那比卡 1 秒更难查。用 task group
-    /// 让"探测"和"计时"赛跑，谁先回来算谁。
+    /// **超时是真的超时**：旧实现用 `withTaskGroup` 让探测与计时赛跑，但
+    /// `cancelAll()` 取消不了 `SCShareableContent`，group 退出前必须等所有子任务返回 ——
+    /// 子任务真挂住时外层 `await` 一样永久挂住，热键随之永久失效。
+    /// 现在改用非结构化子任务 + 一次性 continuation 赛跑：先完成者唤醒调用方，
+    /// 外层立刻返回（超时 fail-closed 为 false），挂起的探测自己留在后台自生自灭。
     func canQueryShareableContent(timeout: TimeInterval = 3) async -> Bool {
-        await withTaskGroup(of: Bool?.self) { group in
-            group.addTask {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = OnceBoolContinuation(continuation)
+            Task { [weak self] in
+                _ = self
                 do {
                     _ = try await SCShareableContent.excludingDesktopWindows(
                         false, onScreenWindowsOnly: true)
-                    return true
+                    once.resume(true)
                 } catch {
-                    return false
+                    once.resume(false)
                 }
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                return nil          // 超时：拿不到答案
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
+                once.resume(false)
             }
-            // 第一个完成的说了算；超时那条返回 nil，于是 fail-closed 成 false
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? false
         }
     }
 
@@ -332,6 +372,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "区域截图", action: #selector(startRegionCapture), keyEquivalent: "1"))
         menu.addItem(NSMenuItem(title: "窗口截图", action: #selector(startWindowCapture), keyEquivalent: "2"))
+        menu.addItem(NSMenuItem(title: "取消当前截图 / 关闭标注", action: #selector(cancelActiveCapture), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(makeDelayedCaptureSubmenu())
         menu.addItem(NSMenuItem(title: "截图历史…", action: #selector(showHistory), keyEquivalent: ""))
@@ -472,33 +513,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // （14.x 的 filter 路径反而排除了自家窗口 —— 两条路径行为不同，一并规避）。
         windowPickOverlay?.cancel()
 
-        // 开新截图会把当前标注窗收掉 —— 有未保存的标注时先问一句，**与窗口截图那条路一致**。
-        //
-        // 这里原来是直接 `annotationWindow?.orderOut(nil)`，有两个后果（同一个洞）：
-        //   1. 不问就收 —— 一次快捷键静默丢掉上一张的成果；
-        //   2. 只是 orderOut，引用还挂着。用户在新选区按 Esc 取消后，那个窗口
-        //      **永远不会再显示出来**；而下次截图 openAnnotationWindow 会把
-        //      annotationWindow 指向新窗，旧窗随之释放 —— 内容是真的没了。
-        // 改成和窗口截图一样：先确认、再 close()。close() 会触发 onClose，
-        // 顺带把冻结覆盖层收干净（原来那段"补收一次"的注释说的就是这个坑）。
+        // 开新截图会把当前标注窗收掉 —— 有未送出的标注时先用 sheet 问一句（不弹 level 8 模态框）。
+        // close() 会触发 onClose 顺带收掉该窗拥有的冻结覆盖层；无标注窗时也要补收残留覆盖层。
+        let proceed = { [weak self] in
+            guard let self else { return }
+            self.regionSelectionWindow?.hideOverlays()
+            self.regionSelectionWindow = nil
+
+            // 等窗口服务器完成合成，再去冻结屏幕（一次性等待，选区确认后只需纯裁剪）。
+            self.captureGeneration += 1
+            let generation = self.captureGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.presentRegionSelection(generation: generation)
+            }
+        }
+
         if let window = annotationWindow {
-            guard window.confirmDiscardIfNeeded() else { return }
-            window.close()
-            annotationWindow = nil
+            window.confirmDiscardIfNeededAsync { [weak self, weak window] confirmed in
+                guard confirmed, let self, let window else { return }
+                window.close()
+                if self.annotationWindow === window { self.annotationWindow = nil }
+                proceed()
+            }
+            return
         }
-
-        // 覆盖层可能还留着（上一次截图在选区内被中断等），补收一次
-        regionSelectionWindow?.hideOverlays()
-        regionSelectionWindow = nil
-
-        // 等窗口服务器完成合成，再去冻结屏幕。
-        // 这是**一次性**等待，不是每次截图都要付：冻结之后覆盖层显示的是静止画面，
-        // 选区确定后只需裁剪冻结图，不再需要「关掉覆盖层 → 等它消失 → 再截图」那一套。
-        captureGeneration += 1
-        let generation = captureGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-            self?.presentRegionSelection(generation: generation)
-        }
+        proceed()
     }
 
     private func presentRegionSelection(generation: Int) {
@@ -546,6 +585,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 window.hideOverlays()
                 return
             }
+            // 冻结期间用户已经切到了别的应用 → 不抢焦点、不弹全屏覆盖层锁回去，直接静默取消
+            guard NSApp.isActive else {
+                window.cancelSelection()
+                return
+            }
             window.beginSelection()
         }
     }
@@ -569,27 +613,63 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // 溜过守卫，于是调度出两次捕获、第二次覆盖 annotationWindow。
         guard windowPickOverlay == nil, !windowCaptureInFlight else { return }
         windowCaptureInFlight = true
+        windowCaptureClaim += 1
+        let claim = windowCaptureClaim
 
-        Task { @MainActor in
-            guard await checkScreenCapturePermission() else {
-                windowCaptureInFlight = false
-                showPermissionAlert()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard await self.checkScreenCapturePermission() else {
+                if self.windowCaptureClaim == claim { self.windowCaptureInFlight = false }
+                self.showPermissionAlert()
+                return
+            }
+            guard self.windowCaptureClaim == claim else { return }
+
+            // 开新截图会把当前标注窗关掉 —— 有未送出内容先用 sheet 确认；占坑一直保持到确认完成，
+            // 防止确认 sheet 开着期间又连按热键。用户取消就释放占坑、整件事不做。
+            if let window = self.annotationWindow {
+                window.confirmDiscardIfNeededAsync { [weak self, weak window] confirmed in
+                    guard let self else { return }
+                    guard confirmed, let window, self.windowCaptureClaim == claim else {
+                        if self.windowCaptureClaim == claim, self.windowPickOverlay == nil {
+                            self.windowCaptureInFlight = false
+                        }
+                        return
+                    }
+                    window.close()
+                    if self.annotationWindow === window { self.annotationWindow = nil }
+                    self.beginWindowPick()
+                }
                 return
             }
 
-            // 开新截图会把当前标注窗关掉 —— 有未保存的标注时先问一句，
-            // 用户取消就整件事都不做（否则等于用一次菜单点击静默丢掉上一张的成果）
-            if let window = annotationWindow {
-                guard window.confirmDiscardIfNeeded() else {
-                    windowCaptureInFlight = false
-                    return
-                }
-                window.close()
-                annotationWindow = nil
-            }
-
-            beginWindowPick()
+            self.beginWindowPick()
         }
+
+        // 与区域截图一致的兜底看门狗：只在权限预检/确认阶段（覆盖层尚未建立）释放占坑
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.regionPermissionClaimTimeout) {
+            [weak self] in
+            guard let self, self.windowCaptureClaim == claim, self.windowPickOverlay == nil else { return }
+            self.windowCaptureInFlight = false
+        }
+    }
+
+    /// 状态栏菜单「取消当前截图 / 关闭标注」：无论焦点在哪都能从鼠标一键退出当前流程。
+    @objc private func cancelActiveCapture() {
+        if countdownHUD != nil {
+            countdownHUD?.cancel()
+            countdownHUD = nil
+            return
+        }
+        if let pick = windowPickOverlay {
+            pick.cancel()   // 经 completionHandler(nil) 清理引用与 windowCaptureInFlight
+            return
+        }
+        if regionSelectionWindow?.isAwaitingSelection == true {
+            regionSelectionWindow?.cancelSelection()   // 经回调清 regionSelectionWindow
+            return
+        }
+        annotationWindow?.discardAndClose()
     }
 
     /// 进入窗口选择模式：覆盖层实时高亮光标下的窗口，单击确认。
@@ -600,6 +680,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// 不需要冻结屏幕：SCK 的 desktopIndependentWindow 抓的是窗口自身内容，
     /// 自家覆盖层进不了图（详见 WindowPickOverlay 文档）。
     private func beginWindowPick() {
+        // 若区域选区覆盖层还开着（例如选区途中按了窗口截图热键），先收干净再开窗口选择，
+        // 避免两个同 level 的全屏模态覆盖层叠在一起、按一次 Esc 只退一层。
+        regionSelectionWindow?.hideOverlays()
+        regionSelectionWindow = nil
+
         let overlay = WindowPickOverlay { [weak self] windowID in
             guard let self else { return }
             self.windowPickOverlay = nil
@@ -639,10 +724,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         PinManager.shared.closeAll()
     }
 
-    /// 「关闭全部贴图」在没有贴图时置灰 —— 否则点了没反应，像是坏了。
+    /// 「关闭全部贴图」在没有贴图时置灰；「取消当前截图」在没有任何活动流程时置灰。
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(closeAllPins) {
             return PinManager.shared.hasPins
+        }
+        if menuItem.action == #selector(cancelActiveCapture) {
+            return countdownHUD != nil || windowPickOverlay != nil
+                || regionSelectionWindow?.isAwaitingSelection == true || annotationWindow != nil
         }
         return true
     }
@@ -670,21 +759,38 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// 不再自己读 `backingScaleFactor`：那是"显示侧用屏幕倍率、裁剪侧用反推"的双轨制，
     /// 两者一旦不符（跨屏 / 降级 1x），画布会与选区错位，而这个错位只在真机上才看得见。
     private func openAnnotationWindow(with capture: CapturedImage) {
-        // 所有入口（区域、窗口、截图历史、迟到回调）统一守住旧会话所有权：
-        // 有未送出内容先确认，确认后先关旧窗再开新窗，不直接覆盖引用留下孤儿窗。
+        // 所有入口统一守住旧会话所有权：有未送出内容先弹 sheet 确认（不会被 level 27 画布盖住），
+        // 确认后先关旧窗再开新窗，不直接覆盖引用留下孤儿窗。
         if let existing = annotationWindow {
-            guard existing.confirmDiscardIfNeeded() else {
-                // 区域截图若因用户取消而放弃开新窗，也要收掉刚冻结的新覆盖层
-                if capture.anchorRect != nil {
-                    regionSelectionWindow?.hideOverlays()
-                    regionSelectionWindow = nil
+            existing.confirmDiscardIfNeededAsync { [weak self, weak existing] confirmed in
+                guard let self else { return }
+                guard confirmed else {
+                    // 区域截图若因用户取消而放弃开新窗，也要收掉刚冻结的新覆盖层
+                    if capture.anchorRect != nil {
+                        self.regionSelectionWindow?.hideOverlays()
+                        self.regionSelectionWindow = nil
+                    }
+                    return
                 }
-                return
+                if let existing, self.annotationWindow === existing {
+                    existing.close()
+                    self.annotationWindow = nil
+                } else if let current = self.annotationWindow, current !== existing {
+                    // 确认期间又出现了更新的标注窗 → 本次结果已过时，不抢新会话
+                    if capture.anchorRect != nil {
+                        self.regionSelectionWindow?.hideOverlays()
+                        self.regionSelectionWindow = nil
+                    }
+                    return
+                }
+                self.presentNewAnnotationWindow(with: capture)
             }
-            existing.close()
-            if annotationWindow === existing { annotationWindow = nil }
+            return
         }
+        presentNewAnnotationWindow(with: capture)
+    }
 
+    private func presentNewAnnotationWindow(with capture: CapturedImage) {
         // 本标注窗只拥有「创建它这一刻」的那组区域覆盖层；之后即使引用被新会话替换，
         // 旧窗关闭时也不会误收新会话的冻结背景。
         let owningSelection = capture.anchorRect != nil ? regionSelectionWindow : nil
@@ -716,6 +822,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         annotationWindow = window
         window.makeKeyAndOrderFront(nil)
+        window.focusCanvas()   // 双保险：确保焦点不在水印输入框，Enter/Esc/P/数字键立即生效
         NSApp.activate(ignoringOtherApps: true)
     }
 }
