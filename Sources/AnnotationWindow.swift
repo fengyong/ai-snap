@@ -169,24 +169,6 @@ class AnnotationWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate {
         makeFirstResponder(annotationView)
     }
 
-    private var aboveAppsLevelSuspended = false
-
-    /// 应用退到后台时：就地标注窗（默认 level 27）退回普通窗口层级，
-    /// 配合冻结背景层撤下，用户切到别的应用后不再被盖在屏幕最上面。
-    func suspendAboveOtherApps() {
-        guard anchoredRect != nil, !aboveAppsLevelSuspended else { return }
-        aboveAppsLevelSuspended = true
-        level = .normal
-    }
-
-    func restoreAboveOtherApps() {
-        guard aboveAppsLevelSuspended else { return }
-        aboveAppsLevelSuspended = false
-        if anchoredRect != nil {
-            level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
-        }
-    }
-
     /// 标题栏的关闭按钮（窗口截图路径有 .closable）走这里。
     /// 有未送出内容时先挂 sheet 确认，确认通过再 `close()`，不阻塞模态。
     func windowShouldClose(_ sender: NSWindow) -> Bool {

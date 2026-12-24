@@ -37,10 +37,6 @@ final class RegionSelectionWindow: NSObject {
     private var completionSent = false
     /// 覆盖层当前是否处于「等待用户选区」阶段（区别于选完后留在后面当冻结背景的标注阶段）
     private(set) var isAwaitingSelection = false
-    /// 覆盖层窗口当前应在屏幕上（未被 orderOut）
-    private var overlaysOnScreen = false
-    /// 标注阶段用户切到别的应用时，临时把冻结背景层撤下（标注窗本身由 AppDelegate 降到普通层级）
-    private var backgroundSuspended = false
 
     /// 光标是否已 push（用于让 pop 幂等，见 restoreCursorIfNeeded）
     private var cursorPushed = false
@@ -171,7 +167,6 @@ final class RegionSelectionWindow: NSObject {
         NSCursor.crosshair.push()
         cursorPushed = true
         cursorRestored = false
-        overlaysOnScreen = true
         isAwaitingSelection = true
 
         // local 键盘兜底：即便焦点意外落到了本应用其它窗口上，Esc 仍能取消选区
@@ -262,32 +257,9 @@ final class RegionSelectionWindow: NSObject {
         }
     }
 
-    /// 标注阶段用户切到其他应用时：临时把冻结背景层撤下，让出整台屏幕。
-    func suspendBackground() {
-        guard !isAwaitingSelection, overlaysOnScreen, !backgroundSuspended else { return }
-        backgroundSuspended = true
-        restoreCursorIfNeeded()
-        for overlay in overlays {
-            overlay.window.orderOut(nil)
-        }
-    }
-
-    /// 用户切回 AISnap 时：恢复冻结背景层（仍是 ignoresMouseEvents 的纯背景）。
-    func resumeBackground() {
-        guard backgroundSuspended else { return }
-        backgroundSuspended = false
-        guard overlaysOnScreen else { return }
-        for overlay in overlays {
-            overlay.window.orderFront(nil)
-            overlay.view.display()
-        }
-    }
-
     /// 收掉全部覆盖层。标注窗口关闭时由 AppDelegate 调用。
     func hideOverlays() {
         isAwaitingSelection = false
-        overlaysOnScreen = false
-        backgroundSuspended = false
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

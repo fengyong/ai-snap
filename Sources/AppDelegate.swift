@@ -76,22 +76,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return .terminateLater
     }
 
-    /// 切到别的应用：选区阶段直接取消覆盖层；标注阶段把冻结背景撤下、标注窗降回普通层级。
-    /// 这样无论 ⌘Tab 还是点 Dock，用户都能正常在其它应用里工作，不再被冻屏层盖住。
-    func applicationDidResignActive(_ notification: Notification) {
-        if annotationWindow == nil, regionSelectionWindow?.isAwaitingSelection == true {
-            regionSelectionWindow?.cancelSelection()
-            regionSelectionWindow = nil
-        }
-        regionSelectionWindow?.suspendBackground()
-        annotationWindow?.suspendAboveOtherApps()
-    }
-
-    func applicationDidBecomeActive(_ notification: Notification) {
-        annotationWindow?.restoreAboveOtherApps()
-        regionSelectionWindow?.resumeBackground()
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupStatusBar()
@@ -583,11 +567,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // 冻结期间又发起了一次截图 → 这一份已经无主，自己收干净，不强推上屏
             guard generation == self.captureGeneration else {
                 window.hideOverlays()
-                return
-            }
-            // 冻结期间用户已经切到了别的应用 → 不抢焦点、不弹全屏覆盖层锁回去，直接静默取消
-            guard NSApp.isActive else {
-                window.cancelSelection()
                 return
             }
             window.beginSelection()

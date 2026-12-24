@@ -59,7 +59,6 @@ final class WindowPickOverlay: NSObject {
 
     private var layers: [ScreenLayer] = []
     private var monitor: Any?
-    private var resignObserver: NSObjectProtocol?
     private var finished = false
     private var cursorPushed = false
     /// 滚轮手动换选后置 true；光标仍停留在当前高亮窗口内时，mouseMoved 不再把候选重置回 0。
@@ -105,14 +104,6 @@ final class WindowPickOverlay: NSObject {
         ) { [weak self] event in
             self?.handle(event)
             return nil   // 全部吞掉：选择模式是模态的，覆盖层之下不该有人收到事件
-        }
-
-        // 用户 ⌘Tab / 点 Dock 切到别的应用：立刻取消选择并收掉全屏覆盖层，
-        // 避免覆盖层（level .statusBar+1）压在新应用窗口上、Esc 却已归对方所有。
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.finish(nil)
         }
     }
 
@@ -215,10 +206,6 @@ final class WindowPickOverlay: NSObject {
     private func finish(_ windowID: CGWindowID?) {
         guard !finished else { return }
         finished = true
-        if let resignObserver {
-            NotificationCenter.default.removeObserver(resignObserver)
-            self.resignObserver = nil
-        }
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil

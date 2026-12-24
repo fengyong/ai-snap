@@ -263,15 +263,14 @@ final class Driver: NSObject, NSApplicationDelegate {
         check("anchorRect 与裁图共用同源钳制：副屏负坐标 -2020 起算钳回 -1920、宽缩为 300",
               clamped == NSRect(x: -1920, y: 50, width: 300, height: 200), "\(clamped)")
 
-        // 标注期切走应用：就地标注窗降到普通层级，切回恢复 27；窗口截图（无锚）保持普通层级
-        let anchoredWin = AnnotationWindow(image: img, anchor: anchor, pixelSize: CGSize(width: 1000, height: 720))
-        let normalLevel = NSWindow.Level.statusBar.rawValue + 2
-        check("就地标注窗默认层级为 .statusBar+2（27）", anchoredWin.level.rawValue == normalLevel)
-        anchoredWin.suspendAboveOtherApps()
-        check("切到其它应用时标注窗降到普通层级（不浮在别家窗口上）", anchoredWin.level == .normal)
-        anchoredWin.restoreAboveOtherApps()
-        check("切回 AISnap 时标注窗恢复原层级", anchoredWin.level.rawValue == normalLevel)
-        anchoredWin.close()
+        // 关键回归：选区覆盖层不能因为 App 暂时失活就被自动撤掉（热键唤起/菜单操作时不得误取消）
+        let coord2 = RegionSelectionWindow { _ in }
+        coord2.beginSelection()
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        check("发出 didResignActive 通知不会自动取消正在进行的选区（由用户主动退出）",
+              coord2.isAwaitingSelection, "isAwaitingSelection 应为 true")
+        coord2.cancelSelection()
+        coord2.hideOverlays()
 
         runSection4()
     }
